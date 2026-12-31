@@ -1,5 +1,5 @@
-import { decodeBody, type ResponseEvent } from '@rehearse/protocol'
-import { type IdMap, parseCookies } from './ids.ts'
+import { type Body, decodeBody, type JobEvent, type OutgoingEvent, type ResponseEvent } from '@rehearse/protocol'
+import { type IdMap, parseCookies, urlPattern } from './ids.ts'
 
 export interface Difference {
   path: string
@@ -13,7 +13,7 @@ export interface Comparison { differences: Difference[]; ignored: Ignored[] }
 export type SameValue = (base: unknown, candidate: unknown, field: string) => string | null
 
 const HEADERS = ['content-type', 'location'] // others are transport details, or repeat what the body shows
-const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/
+const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/
 /** Both sides replay a request at the same moment, so real timestamps land close together. */
 export const TIMESTAMP_TOLERANCE_MS = 5000
 
@@ -47,12 +47,14 @@ function compareKey(inBase: boolean, base: unknown, inCandidate: boolean, candid
   else out.differences.push({ path, kind: 'added', candidate })
 }
 
-function parseBody(response: ResponseEvent): unknown {
-  if (!String(response.headers['content-type'] ?? '').includes('json')) return response.body.data
+function parseBody(headers: ResponseEvent['headers'], body: Body): unknown {
+  const type = String(headers['content-type'] ?? '')
+  if (type.includes('x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(decodeBody(body).toString('utf8')))
+  if (!type.includes('json')) return body.data
   try {
-    return JSON.parse(decodeBody(response.body).toString('utf8'))
+    return JSON.parse(decodeBody(body).toString('utf8'))
   } catch {
-    return response.body.data
+    return body.data
   }
 }
 
@@ -67,7 +69,9 @@ const cookies = (response: ResponseEvent) =>
 export const newTokens = (base: IdMap, candidate: IdMap): SameValue => (a, b) => {
   if (typeof a !== 'string' || typeof b !== 'string') return null
   const recorded = base.replacedToken(a)
-  return recorded !== undefined && recorded === candidate.replacedToken(b) ? 'random values, new in both versions' : null
+  if (recorded !== undefined) return recorded === candidate.replacedToken(b) ? 'random values, new in both versions' : null
+  const text = base.recordedText(a)
+  return text !== a && text === candidate.recordedText(b) ? 'random values, new in both versions' : null
 }
 
 export function compareResponses(base: ResponseEvent, candidate: ResponseEvent, same?: SameValue): Comparison {
@@ -75,5 +79,49 @@ export function compareResponses(base: ResponseEvent, candidate: ResponseEvent, 
   compareValues(base.status, candidate.status, 'status', out)
   for (const h of HEADERS) compareValues(base.headers[h], candidate.headers[h], `header.${h}`, out, same)
   compareValues(cookies(base), cookies(candidate), 'cookie', out, same)
-  return compareValues(parseBody(base), parseBody(candidate), '$', out, same)
+  return compareValues(parseBody(base.headers, base.body), parseBody(candidate.headers, candidate.body), '$', out, same)
+}
+
+const callLabel = (call: OutgoingEvent) => `call ${call.method} ${call.url.split('?')[0]}`
+const callContent = ({ url, headers, body }: OutgoingEvent) => ({
+  url: url.split(/[/?&=]/), 'content-type': headers['content-type'], 'idempotency-key': headers['idempotency-key'], body: parseBody(headers, body),
+})
+
+/** Compares the calls one request made to outside services. Each call is paired with one to the same address. */
+export function compareCalls(base: OutgoingEvent[], candidate: OutgoingEvent[], same?: SameValue, out: Comparison = { differences: [], ignored: [] }): Comparison {
+  const rest = [...candidate]
+  const compare = (a: OutgoingEvent, b: OutgoingEvent) => compareValues(callContent(a), callContent(b), callLabel(a), { differences: [], ignored: [] }, same)
+  // Calls made at the same time can finish in any order, so equal ones are paired first.
+  const pairs = base.map(a => {
+    const open = rest.filter(b => b.method === a.method && urlPattern(b.url) === urlPattern(a.url))
+    const match = open.find(b => !compare(a, b).differences.length)
+    if (match) rest.splice(rest.indexOf(match), 1)
+    return { a, match }
+  })
+  for (const { a, match } of pairs) {
+    const b = match ?? rest.find(c => c.method === a.method && urlPattern(c.url) === urlPattern(a.url))
+    if (!b) { out.differences.push({ path: callLabel(a), kind: 'missing', base: parseBody(a.headers, a.body) }); continue }
+    if (!match) rest.splice(rest.indexOf(b), 1)
+    const { differences, ignored } = compare(a, b)
+    out.differences.push(...differences)
+    out.ignored.push(...ignored)
+  }
+  for (const b of rest) out.differences.push({ path: callLabel(b), kind: 'added', candidate: parseBody(b.headers, b.body) })
+  return out
+}
+
+/** Compares how often each background job ran, failed or did not finish. */
+export function compareJobs(base: JobEvent[], candidate: JobEvent[], unfinished: { base: string[]; candidate: string[] }, out: Comparison) {
+  const count = (jobs: JobEvent[], waiting: string[]) => {
+    const counts: Record<string, number> = {}
+    const add = (key: string) => { counts[key] = (counts[key] ?? 0) + 1 }
+    for (const j of jobs) add(`${j.name} ${j.failed ? 'failed' : 'done'}`)
+    for (const name of waiting) add(`${name} not finished`)
+    return counts
+  }
+  const [a, b] = [count(base, unfinished.base), count(candidate, unfinished.candidate)]
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (a[key] !== b[key]) out.differences.push({ path: `job ${key}`, kind: 'changed', base: a[key] ?? 0, candidate: b[key] ?? 0 })
+  }
+  return out
 }

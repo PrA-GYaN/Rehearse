@@ -1,11 +1,27 @@
+import { randomBytes } from 'node:crypto'
+import { chmodSync, mkdirSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { type Exchange, formatTag, REQUEST_HEADER, readEvents, toExchanges } from '@rehearse/protocol'
-import { App, freePort } from './app.ts'
+import { type Exchange, formatTag, IDLE_HEADER, type OutgoingEvent, REQUEST_HEADER, readEvents, toExchanges } from '@rehearse/protocol'
+import { App, agentEnv } from './app.ts'
+import { type Sandbox, sandboxArgs } from './container.ts'
 import { IdMap, type Outgoing, type Reply, type Swap } from './ids.ts'
 import { ReplayDatabase } from './postgres.ts'
+import { Stub } from './stub.ts'
 
 export interface Side { name: string; cwd: string }
+export interface Plan {
+  exchanges: Exchange[]
+  /** Outgoing calls that no request started, such as those made while starting. */
+  background: OutgoingEvent[]
+  snapshot: string
+  command: string[]
+  /** Runs in each version's folder before its app starts. */
+  migrate?: string | undefined
+  /** The repository, which holds the installed packages. */
+  root: string
+  workDir: string
+}
 export interface Run {
   exchanges: Map<number, Exchange>
   /** Set when the app died or stopped answering. Later requests were not replayed. */
@@ -13,52 +29,94 @@ export interface Run {
   ids: IdMap
   /** Every ID that was swapped, by request, so the report can show it. */
   swaps: Map<number, Swap[]>
+  /** Jobs and other work that did not finish in time, by request. */
+  unfinished: Map<number, string[]>
+  background: OutgoingEvent[]
+  /** Still running, so its contents can be compared. The caller stops it. */
+  db: ReplayDatabase
 }
 
+const PORT = 3000 // each app has a private network, so this is always free
+export const JOB_LIMIT_MS = 30_000
 const SKIP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'expect'])
 
-function send(app: App, { request }: Exchange, { url, headers: all, body }: Outgoing) {
-  const headers = Object.fromEntries(Object.entries(all).filter(([k]) => !SKIP_HEADERS.has(k)))
+function call(socketPath: string, method: string, url: string, headers: http.OutgoingHttpHeaders, body?: Buffer, timeout = 30_000) {
   return new Promise<Reply>((resolve, reject) => {
     const req = http.request({
-      host: '127.0.0.1', port: app.port, method: request.method, path: url,
-      headers: { ...headers, [REQUEST_HEADER]: formatTag(request, app.key), ...(body.length ? { 'content-length': body.length } : {}) },
-      timeout: 30_000,
+      socketPath, method, path: url, timeout, agent: false,
+      headers: { host: `127.0.0.1:${PORT}`, ...headers, ...(body?.length ? { 'content-length': body.length } : {}) },
     }, res => {
       const chunks: Buffer[] = []
       res.on('data', d => chunks.push(d)).once('error', reject)
         .once('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }))
     })
-    req.once('timeout', () => req.destroy(new Error('no answer after 30 s'))).once('error', reject).end(body)
+    req.once('timeout', () => req.destroy(new Error(`no answer after ${timeout / 1000} s`))).once('error', reject).end(body)
   })
 }
 
-/** Replays every request, in order, against one version of the code with its own database. */
-export async function replay(recording: Exchange[], snapshot: string, command: string[], side: Side, workDir: string): Promise<Run> {
-  const db = await ReplayDatabase.start()
+const send = (gate: string, key: string, { request }: Exchange, { url, headers, body }: Outgoing) =>
+  call(gate, request.method, url, {
+    ...Object.fromEntries(Object.entries(headers).filter(([k]) => !SKIP_HEADERS.has(k))), [REQUEST_HEADER]: formatTag(request, key),
+  }, body)
+
+/** Waits for the jobs and other work a request started. Returns what did not finish. */
+const settle = async (gate: string, key: string): Promise<string[]> =>
+  JSON.parse(String((await call(gate, 'GET', '/', { [IDLE_HEADER]: `${JOB_LIMIT_MS}.${key}` }, undefined, JOB_LIMIT_MS + 10_000)).body))
+
+async function runMigration(command: string, sandbox: Sandbox, env: Record<string, string>) {
+  const { name, args } = await sandboxArgs(sandbox, { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS ?? '' }, ['sh', '-c', command])
+  const app = new App({ command: ['docker', ...args], container: name, cwd: sandbox.cwd, eventsFile: '', mode: 'record', env })
+  await app.exited
+  if (app.exitCode !== 0) throw new Error(`the migration failed:\n${app.output.trim()}`)
+}
+
+/** Replays every request, in order, against one version of the code with its own database and no network. */
+export async function replay(plan: Plan, side: Side): Promise<Run> {
+  const { exchanges: recording, workDir } = plan
+  const dir = path.join(workDir, side.name)
+  const [shared, sockets] = [path.join(dir, 'app'), path.join(dir, 'db')]
+  mkdirSync(shared, { recursive: true })
+  mkdirSync(sockets)
+  chmodSync(sockets, 0o777) // the database server runs as another user; the folder above is private
+  const [gate, stubSocket, eventsFile] = [path.join(shared, 'app.sock'), path.join(shared, 'stub.sock'), path.join(shared, 'events.ndjson')]
+
+  const db = await ReplayDatabase.start(sockets)
+  const ids = new IdMap()
+  const stub = new Stub(recording, plan.background, ids)
   try {
-    await db.restore(snapshot)
-    if (recording[0]) db.setClock(recording[0].request.at)
-    const eventsFile = path.join(workDir, `${side.name}.ndjson`)
-    const app = new App({
-      command, cwd: side.cwd, eventsFile, mode: 'replay', startAt: recording[0]?.request.at,
-      env: { DATABASE_URL: db.url, PORT: String(await freePort()) },
-    })
+    await db.restore(plan.snapshot)
+    const startAt = recording[0]?.request.at ?? Date.now()
+    db.setClock(startAt)
+    const sandbox: Sandbox = { database: db.container, cwd: side.cwd, root: plan.root, shared }
+    if (plan.migrate) await runMigration(plan.migrate, sandbox, { DATABASE_URL: db.url })
+    await stub.listen(stubSocket)
+
+    const key = randomBytes(16).toString('hex')
+    const env = {
+      ...agentEnv(eventsFile, 'replay'), DATABASE_URL: db.url, PORT: String(PORT),
+      REHEARSE_KEY: key, REHEARSE_CLOCK: String(startAt), REHEARSE_GATE: gate, REHEARSE_STUB: stubSocket,
+    }
+    const { name, args } = await sandboxArgs(sandbox, env, plan.command)
+    const app = new App({ command: ['docker', ...args], container: name, cwd: side.cwd, eventsFile, mode: 'replay', env })
     let stoppedAt: Run['stoppedAt'] = null
-    const ids = new IdMap()
     const swaps: Run['swaps'] = new Map()
+    const unfinished: Run['unfinished'] = new Map()
     try {
       await app.listening(eventsFile)
       for (const exchange of recording) {
+        const { request } = exchange.request
         const outgoing = ids.swap(exchange)
-        if (outgoing.swaps.length) swaps.set(exchange.request.request, outgoing.swaps)
+        if (outgoing.swaps.length) swaps.set(request, outgoing.swaps)
         db.setClock(exchange.request.at)
         try {
-          ids.learn(exchange, await send(app, exchange, outgoing))
+          ids.learn(exchange, await send(gate, key, exchange, outgoing))
+          const waiting = await settle(gate, key)
+          if (waiting.length) unfinished.set(request, waiting)
         } catch (error) {
-          await new Promise(r => setTimeout(r, 200)) // let a crashing app finish exiting
+          // Give a crashing app time to finish exiting.
+          await Promise.race([app.exited, new Promise(r => setTimeout(r, 3000))])
           const reason = app.running ? (error as Error).message : `the app crashed\n${app.output.trim()}`
-          stoppedAt = { request: exchange.request.request, reason }
+          stoppedAt = { request, reason }
           break
         }
       }
@@ -68,12 +126,18 @@ export async function replay(recording: Exchange[], snapshot: string, command: s
     const events = readEvents(eventsFile)
     // A crashed app can't finish its file, so keep whatever it managed to write.
     const complete = stoppedAt
-      ? events.filter(e => e.type !== 'request' || events.some(r => r.type === 'response' && r.request === e.request && r.finished))
+      ? events.filter(e => e.type !== 'request' || (e.request !== stoppedAt.request && events.some(r => r.type === 'response' && r.request === e.request && r.finished)))
           .filter(e => e.type !== 'end')
       : events
     if (stoppedAt) complete.push({ type: 'end', events: complete.length })
-    return { exchanges: new Map(toExchanges(complete).map(e => [e.request.request, e])), stoppedAt, ids, swaps }
-  } finally {
+    return {
+      exchanges: new Map(toExchanges(complete).map(e => [e.request.request, e])), stoppedAt, ids, swaps, unfinished, db,
+      background: events.filter(e => e.type === 'outgoing' && e.request === null) as OutgoingEvent[],
+    }
+  } catch (error) {
     await db.stop()
+    throw error
+  } finally {
+    await stub.close()
   }
 }

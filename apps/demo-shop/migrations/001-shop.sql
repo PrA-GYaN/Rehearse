@@ -20,3 +20,7 @@ create table orders (
 insert into products(name, price_cents) values
   ('Notebook', 1000), ('Desk lamp', 2000), ('Pen', 199), ('Mug', 1295),
   ('Backpack', 4999), ('Sticker', 75), ('Cable', 1149), ('Poster', 1805);
+create table payments (
+  id serial primary key, order_id int not null references orders, charge_id text not null, amount_cents int not null
+);
+create table receipts (id serial primary key, order_id int not null references orders, sent_at timestamptz not null default now());

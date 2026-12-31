@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { App, loadRecording, rehearse, takeSnapshot } from '@rehearse/engine'
+import { App, loadRecording, rehearse, removeAll, takeSnapshot } from '@rehearse/engine'
 import { FORMAT_VERSION, type RecordingMeta, recordingFiles } from '@rehearse/protocol'
 import { currentCommit, repoRoot, resolveVersion } from './git.ts'
 import { exitCode, formatReport } from './report.ts'
@@ -10,6 +10,7 @@ import { exitCode, formatReport } from './report.ts'
 const USAGE = `Usage:
   rehearse record --name <name> [--db <url>] -- <command that starts your app>
   rehearse run --recording <name> --base <branch or ./folder> --candidate <branch or ./folder>
+               [--migrate <command that updates the database>]
 
 The database defaults to DATABASE_URL.
 Exit codes: 0 no differences, 1 differences found, 2 the rehearsal itself failed, or can't be trusted.`
@@ -60,16 +61,18 @@ async function record(args: string[]): Promise<number> {
 }
 
 async function run(args: string[]): Promise<number> {
-  const { values } = parseArgs({ args, options: { recording: { type: 'string' }, base: { type: 'string' }, candidate: { type: 'string' } } })
+  const { values } = parseArgs({ args, options: { recording: { type: 'string' }, base: { type: 'string' }, candidate: { type: 'string' }, migrate: { type: 'string' } } })
   const root = repoRoot(process.cwd())
   const dir = recordingDir(root, required(values.recording, 'recording'))
   if (!existsSync(dir)) throw new UsageError(`recording not found: ${values.recording}`)
   const { meta } = loadRecording(dir)
+  // Without its containers the rehearsal fails, and then cleans up like after any other failure.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, removeAll)
   const base = resolveVersion(required(values.base, 'base'), root, meta.appDir)
   try {
     const candidate = resolveVersion(required(values.candidate, 'candidate'), root, meta.appDir)
     try {
-      const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd })
+      const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd }, { root, migrate: values.migrate })
       console.log(formatReport(result))
       return exitCode(result)
     } finally { candidate.cleanup() }

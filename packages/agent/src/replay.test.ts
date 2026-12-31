@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -20,42 +20,49 @@ const server = http.createServer(async (req, res) => {
   await new Promise(r => setTimeout(r, 20))
   const d = new Date(0)
   res.end(JSON.stringify({ now, later: Date.now(), dates: [d instanceof Date, d.constructor === Date, d.toISOString()], header: req.headers['${REQUEST_HEADER}'] ?? null, ...values() }))
-}).listen(0, '127.0.0.1', async () => {
-  const out = [{ now: Date.now() }]
-  for (const [url, tag] of JSON.parse(process.env.CALLS)) {
-    out.push(await (await fetch('http://127.0.0.1:' + server.address().port + url, { headers: tag ? { '${REQUEST_HEADER}': tag } : {} })).json())
-  }
-  console.log(JSON.stringify(out))
-  process.exit(0)
-})`
+}).listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.address().port, now: Date.now() })))`
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'rehearse-agent-')); writeFileSync(path.join(dir, 'app.mjs'), APP) })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-function run(calls: [url: string, tag?: string][], env: Record<string, string> = {}) {
+async function run(calls: [url: string, tag?: string][], env: Record<string, string> = {}) {
   const agent = pathToFileURL(path.join(import.meta.dirname, 'index.ts')).href
-  const out = execFileSync(process.execPath, ['--import', agent, 'app.mjs'], {
-    cwd: dir, timeout: 10_000, stdio: 'pipe', encoding: 'utf8',
-    env: { PATH: process.env.PATH, CALLS: JSON.stringify(calls), REHEARSE_EVENTS: path.join(dir, 'e'), REHEARSE_MODE: 'replay', REHEARSE_KEY: KEY, REHEARSE_CLOCK: String(AT - 60_000), ...env },
+  const child = spawn(process.execPath, ['--import', agent, 'app.mjs'], {
+    cwd: dir, timeout: 10_000,
+    env: { PATH: process.env.PATH, REHEARSE_EVENTS: path.join(dir, 'e'), REHEARSE_MODE: 'replay', REHEARSE_KEY: KEY, REHEARSE_CLOCK: String(AT - 60_000), ...env },
   })
-  return JSON.parse(out) as any[]
+  try {
+    const start = await new Promise<any>((resolve, reject) => {
+      let errors = ''
+      child.stderr.on('data', d => { errors += d })
+      child.stdout.once('data', d => resolve(JSON.parse(String(d))))
+      child.once('close', () => reject(new Error(errors)))
+    })
+    const out = [start]
+    for (const [url, header] of calls) {
+      out.push(await (await fetch(`http://127.0.0.1:${start.port}${url}`, { headers: header ? { [REQUEST_HEADER]: header } : {} })).json())
+    }
+    return out
+  } finally {
+    child.kill('SIGKILL')
+  }
 }
 const tag = (request: number, at = AT) => formatTag({ request, at }, KEY)
 
 describe('replay mode', () => {
-  it('starts each request at its recorded time, and lets the clock run', () => {
-    const [start, first, second] = run([['/', tag(1)], ['/', tag(2, AT + 3_600_000)]])
+  it('starts each request at its recorded time, and lets the clock run', async () => {
+    const [start, first, second] = await run([['/', tag(1)], ['/', tag(2, AT + 3_600_000)]])
     expect(start.now - (AT - 60_000)).toBeLessThan(5000)
     for (const now of first.now) expect(Math.abs(now - AT)).toBeLessThan(1500)
     expect(first.later - first.now[0]).toBeGreaterThanOrEqual(19)
     expect(second.now[0] - (AT + 3_600_000)).toBeLessThan(1000)
     expect(first.dates).toEqual([true, true, '1970-01-01T00:00:00.000Z'])
   })
-  it('gives the same random values for the same request, and others for the next', () => {
+  it('gives the same random values for the same request, and others for the next', async () => {
     const pick = ({ math, uuid, web, bytes, int, array }: any) => ({ math, uuid, web, bytes, int, array })
-    const [, a, b] = run([['/', tag(1)], ['/', tag(2)]])
-    const [, again, extra] = run([['/', tag(1)], ['/extra', tag(2)]])
+    const [, a, b] = await run([['/', tag(1)], ['/', tag(2)]])
+    const [, again, extra] = await run([['/', tag(1)], ['/extra', tag(2)]])
     expect(pick(again)).toEqual(pick(a))
     expect(new Set([a.uuid, a.web, b.uuid, b.web]).size).toBe(4)
     expect(a.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
@@ -66,21 +73,21 @@ describe('replay mode', () => {
     expect(extra.math).not.toBe(b.math)
     expect([extra.uuid, extra.bytes]).toEqual([b.uuid, b.bytes])
   })
-  it('hides its header from the app, and ignores a request with the wrong key', () => {
-    const [, ok, wrong] = run([['/', tag(1)], ['/', formatTag({ request: 1, at: 0 }, 'f'.repeat(32))]])
+  it('hides its header from the app, and ignores a request with the wrong key', async () => {
+    const [, ok, wrong] = await run([['/', tag(1)], ['/', formatTag({ request: 1, at: 0 }, 'f'.repeat(32))]])
     expect([ok.header, wrong.header]).toEqual([null, null])
     expect(wrong.uuid).not.toBe(ok.uuid)
     expect(wrong.now[0]).toBeGreaterThan(AT - 1000)
   })
-  it('refuses to start in production, or without a key', () => {
-    expect(() => run([], { NODE_ENV: 'production' })).toThrow(/not allowed when NODE_ENV=production/)
-    expect(() => run([], { REHEARSE_KEY: '' })).toThrow(/can only be started by/)
+  it('refuses to start in production, or without a key', async () => {
+    await expect(run([], { NODE_ENV: 'production' })).rejects.toThrow(/not allowed when NODE_ENV=production/)
+    await expect(run([], { REHEARSE_KEY: '' })).rejects.toThrow(/can only be started by/)
   })
 })
 
-it('leaves time and randomness alone while recording', () => {
-  const [start, a] = run([['/', tag(1)]], { REHEARSE_MODE: 'record' })
-  const [, b] = run([['/', tag(1)]], { REHEARSE_MODE: 'record' })
+it('leaves time and randomness alone while recording', async () => {
+  const [start, a] = await run([['/', tag(1)]], { REHEARSE_MODE: 'record' })
+  const [, b] = await run([['/', tag(1)]], { REHEARSE_MODE: 'record' })
   expect(Math.abs(start.now - Date.now())).toBeLessThan(60_000)
   expect(a.uuid).not.toBe(b.uuid)
   expect(a.bytes).not.toBe(b.bytes)

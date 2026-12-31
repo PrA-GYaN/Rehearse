@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import express from 'express'
 import type pg from 'pg'
+import type { PgBoss } from 'pg-boss'
 import { addAccountRoutes, currentAccount } from './accounts.ts'
+import { queueReceipt } from './jobs.ts'
 import { DISCOUNTS, total } from './pricing.ts'
+import { charge } from './services.ts'
 
 const CART_LINES = `
   select p.id as product_id, p.name, p.price_cents, i.quantity
   from cart_items i join products p on p.id = i.product_id
   where i.cart_id = $1 order by p.id`
 
-export function createApp(db: pg.Pool) {
+export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
   const app = express()
   app.use(express.json())
   addAccountRoutes(app, db)
@@ -62,7 +65,11 @@ export function createApp(db: pg.Pool) {
         [req.params.id, account?.id ?? null, randomUUID(), total(rows, DISCOUNTS[code ?? ''] ?? 0), code ?? null],
       )
       await client.query('delete from cart_items where cart_id = $1', [req.params.id])
+      const { id, reference, total_cents } = order.rows[0]
+      const chargeId = await charge(reference, total_cents)
+      if (chargeId) await client.query('insert into payments(order_id, charge_id, amount_cents) values ($1, $2, $3)', [id, chargeId, total_cents])
       await client.query('commit')
+      if (account && boss) await queueReceipt(boss, id)
       res.status(201).json(order.rows[0])
     } catch (error) {
       await client.query('rollback')
