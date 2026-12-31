@@ -39,6 +39,12 @@ function rightCause(dir: string, branch: string, { kind, shows, file }: Expected
   }
 }
 
+/** One bug should give one finding. The report shows at most 10. */
+const findings = (output: string) => {
+  const [all, unknown] = [/^Finding \d+: /gm, /^Finding \d+: cause unknown/gm].map(r => output.match(r)?.length ?? 0)
+  return `${all} finding${all === 1 ? '' : 's'}${unknown ? `, ${unknown} UNKNOWN` : ''}`
+}
+
 const outside = await startOutside()
 const shop = await createShop(outside.env)
 try {
@@ -68,7 +74,7 @@ try {
       const cause = expected && code === 1 ? rightCause(shop.dir, branch, expected) : null
       const result = { kind, name, heldOut, ok: code === (kind === 'bug' ? 1 : 0), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
       results.push(result)
-      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : cause ? ', right cause' : ', WRONG CAUSE'}${heldOut ? ', set aside' : ''}`)
+      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : `${cause ? ', right cause' : ', WRONG CAUSE'}, ${findings(output)}`}${heldOut ? ', set aside' : ''}`)
       if (cause === false && !heldOut) console.log(output.split('\n\n#')[0]?.trim().replace(/^/gm, '         '))
       if (!result.ok && !heldOut) console.log(output.trim().replace(/^/gm, '         '))
     }

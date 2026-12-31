@@ -78,6 +78,13 @@ describe('causes', () => {
     expect(all.of(2)).toBe(all.of(1))
     expect(all.ofRow('orders #5.total')).toBe(all.of(1))
   })
+  it('blames the write that had an effect, not an earlier one that was only worded differently', () => {
+    const write = (sql: string, phone: string | null) => query(sql, ['acc-1'], [{ id: 'acc-1', phone }])
+    const [old, changed] = ['update accounts set phone = $2 where id = $1', 'update accounts set phone = coalesce($2, phone) where id = $1']
+    const all = causes([[exchange(1, [write(old, '555')]), exchange(1, [write(changed, '555')])], [exchange(2, [write(old, null)]), exchange(2, [write(changed, '555')])]])
+    expect(all.ofRow('accounts #acc-1.phone')).toBe(all.of(2))
+    expect(all.of(2)).toMatchObject({ kind: 'different-query', at: { what: changed } })
+  })
   it('blames a migration only when one ran and no request wrote the data', () => {
     const [a, b] = [exchange(1, [query('select * from products', [], [1])]), exchange(1, [query('select * from products', [], [2])])]
     expect(one(a, b, true)).toMatchObject({ kind: 'different-data', key: 'migration' })

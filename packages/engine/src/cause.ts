@@ -95,13 +95,18 @@ export class Causes {
     }
   }
 
-  /** Steps that wrote something else to one of these tables, before a request. */
+  /**
+   * Steps that wrote something else to one of these tables, before a request. Writes that were only worded
+   * differently count when there are no others, because they may have had no effect.
+   */
   #writes(tables: string[], before: number) {
-    return [...this.#timelines.values()].filter(t => t.request < before).flatMap(t =>
+    const all = [...this.#timelines.values()].filter(t => t.request < before).flatMap(t =>
       t.pairs.flatMap((pair, i) => {
         const step = pair.base ?? pair.candidate
-        return t.verdicts[i] && step?.writes && [...(pair.base?.tables ?? []), ...(pair.candidate?.tables ?? [])].some(x => tables.includes(x)) ? [{ request: t.request, pair }] : []
+        return t.verdicts[i] && step?.writes && [...(pair.base?.tables ?? []), ...(pair.candidate?.tables ?? [])].some(x => tables.includes(x)) ? [{ request: t.request, pair, certain: t.verdicts[i].certain }] : []
       }))
+    const certain = all.filter(w => w.certain)
+    return certain.length ? certain : all
   }
 
   /** Data that was different before any request wrote to it. */
@@ -164,7 +169,11 @@ export class Causes {
   }
 
   #sameData(request: number, t: Timeline, after: Place | null): Cause {
-    if (t.verdicts.some(Boolean)) return unknownCause('A write was changed, but its effect was not recorded.', `write ${request}`)
+    if (t.verdicts.some(Boolean)) {
+      const pair = t.pairs[t.verdicts.findIndex(Boolean)] as Pair
+      const at = placeOf(request, pair)
+      return { ...unknownCause(`The write at ${line(at)} was changed, but its effect was not recorded.`, `write ${at.base} ${at.candidate}`), at }
+    }
     return {
       kind: 'different-result', key: `response ${after?.base} ${after?.candidate}`, at: null, after,
       text: `Both versions had the same data, but answered differently. The change is in the code ${after ? `after ${line(after)}` : 'that handles this request, which makes no queries'}.`,
