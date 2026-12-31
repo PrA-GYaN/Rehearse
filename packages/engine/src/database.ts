@@ -87,7 +87,7 @@ async function changedRows(base: pg.Client, candidate: pg.Client, table: string,
   return Promise.all([read(base, a, b), read(candidate, b, a)])
 }
 
-export async function compareDatabases(base: { db: pg.Client; ids: IdMap }, candidate: { db: pg.Client; ids: IdMap }): Promise<DatabaseComparison> {
+export async function compareDatabases(base: { db: pg.Client; ids: IdMap }, candidate: { db: pg.Client; ids: IdMap }, isSecret: (column: string) => boolean = () => false): Promise<DatabaseComparison> {
   const [tables, others] = await Promise.all([readTables(base.db), readTables(candidate.db)])
   const out: DatabaseComparison = { differences: [], ignored: [], schemaChanges: compareSchemas(tables, others) }
   /** Random values that were created for the same row. */
@@ -113,7 +113,7 @@ export async function compareDatabases(base: { db: pg.Client; ids: IdMap }, cand
       found.set(a, b)
       return NEW
     }
-    const pathOf = (row: Row) => `${label(name)}${table.key.length ? ` #${table.key.map(k => row[k]).join(',')}` : ''}`
+    const pathOf = (row: Row) => `${label(name)}${table.key.length ? ` #${table.key.map(k => (isSecret(k) ? '(hidden)' : row[k])).join(',')}` : ''}`
     const accept = (a: Row, result: Comparison, found: Map<string, string>) => {
       for (const [x, y] of found) { pairs.set(x, y); taken.add(y) }
       out.ignored.push(...result.ignored)

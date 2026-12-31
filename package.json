@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --project unit",
     "test:e2e": "vitest run --project e2e",
-    "bench": "node bench/measure.ts"
+    "bench": "node bench/measure.ts",
+    "bench:trust": "node bench/trust.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",

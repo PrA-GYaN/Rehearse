@@ -77,7 +77,7 @@ describe.concurrent('rehearsal', () => {
     const lines = readFileSync(file, 'utf8').split('\n')
     writeFileSync(file, lines.toSpliced(20, 1).join('\n'))
     const { code, output } = await shop.run('--recording', 'cut', '--base', 'main', '--candidate', 'main')
-    expect(output).toMatch(/expected \d+ events but found/)
+    expect(output).toContain('the recording is damaged or was changed')
     expect(code).toBe(2)
   })
 })

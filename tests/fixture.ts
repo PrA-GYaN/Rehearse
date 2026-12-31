@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { freePort, ReplayDatabase } from '../packages/engine/src/index.ts'
@@ -7,6 +8,9 @@ import { freePort, ReplayDatabase } from '../packages/engine/src/index.ts'
 const root = path.resolve(import.meta.dirname, '..')
 const shop = path.join(root, 'apps/demo-shop')
 const cli = path.join(root, 'packages/cli/src/main.ts')
+
+// A key for this run only, so tests never touch the user's own.
+process.env.REHEARSE_SECRET = randomBytes(32).toString('hex')
 
 // pnpm's test runner sets NODE_PATH, which would hide a dependency missing from package.json.
 const { NODE_PATH: _, ...cleanEnv } = process.env
@@ -25,7 +29,7 @@ export async function createShop(services: Record<string, string> = {}) {
   git('add', 'src', 'package.json', 'migrations')
   git('commit', '-qm', 'shop')
 
-  const db = await ReplayDatabase.start()
+  const db = await ReplayDatabase.start({ inMemory: true })
   execFileSync(process.execPath, ['src/migrate.ts'], { cwd: dir, env: { ...cleanEnv, DATABASE_URL: db.url } })
 
   return {

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { App, loadRecording, rehearse, removeAll, takeSnapshot } from '@rehearse/engine'
+import { App, type Config, checkConfig, loadRecording, newRecordingKey, rehearse, removeAll, takeSnapshot } from '@rehearse/engine'
 import { FORMAT_VERSION, type RecordingMeta, recordingFiles } from '@rehearse/protocol'
 import { currentCommit, repoRoot, resolveVersion } from './git.ts'
 import { exitCode, formatReport } from './report.ts'
@@ -25,6 +26,12 @@ const recordingDir = (root: string, name: string) => {
   return path.join(root, '.rehearse', 'recordings', name)
 }
 
+/** The rules in your working folder count, not those in the versions that are compared. */
+async function loadConfig(root: string): Promise<Config> {
+  const file = [process.cwd(), root].map(dir => path.join(dir, 'rehearse.config.ts')).find(f => existsSync(f))
+  return file ? checkConfig((await import(pathToFileURL(file).href)).default) : {}
+}
+
 async function record(args: string[]): Promise<number> {
   const split = args.indexOf('--')
   const command = split === -1 ? [] : args.slice(split + 1)
@@ -38,15 +45,17 @@ async function record(args: string[]): Promise<number> {
 
   const files = recordingFiles(dir)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(root, '.rehearse', '.gitignore'), '*\n')
   try {
     // The app isn't running yet, so nothing can change between the snapshot and the first request.
-    await takeSnapshot(databaseUrl, files.snapshot)
+    const { key, ...keyInfo } = newRecordingKey()
+    await takeSnapshot(databaseUrl, files.snapshot, key)
     const meta: RecordingMeta = {
       version: FORMAT_VERSION, name: path.basename(dir), startedAt: new Date().toISOString(),
-      command, appDir: path.relative(root, cwd), commit: currentCommit(cwd),
+      command, appDir: path.relative(root, cwd), commit: currentCommit(cwd), ...keyInfo,
     }
     writeFileSync(files.meta, JSON.stringify(meta, null, 2))
-    const app = new App({ command, cwd, eventsFile: files.events, mode: 'record', showOutput: true, env: { DATABASE_URL: databaseUrl } })
+    const app = new App({ command, cwd, eventsFile: files.events, mode: 'record', fileKey: key, showOutput: true, env: { DATABASE_URL: databaseUrl } })
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void app.stop())
     await app.listening(files.events)
     console.error(`Recording on port ${app.port}. Press Ctrl+C to stop.`)
@@ -66,13 +75,14 @@ async function run(args: string[]): Promise<number> {
   const dir = recordingDir(root, required(values.recording, 'recording'))
   if (!existsSync(dir)) throw new UsageError(`recording not found: ${values.recording}`)
   const { meta } = loadRecording(dir)
+  const config = await loadConfig(root)
   // Without its containers the rehearsal fails, and then cleans up like after any other failure.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, removeAll)
   const base = resolveVersion(required(values.base, 'base'), root, meta.appDir)
   try {
     const candidate = resolveVersion(required(values.candidate, 'candidate'), root, meta.appDir)
     try {
-      const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd }, { root, migrate: values.migrate })
+      const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd }, { root, migrate: values.migrate, config })
       console.log(formatReport(result))
       return exitCode(result)
     } finally { candidate.cleanup() }

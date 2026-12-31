@@ -9,7 +9,7 @@ import http from 'node:http'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import path from 'node:path'
-import { type AgentEvent, encodeBody, IDLE_HEADER, MAX_ROWS, parseTag, REQUEST_HEADER } from '@rehearse/protocol'
+import { type AgentEvent, encodeBody, IDLE_HEADER, MAX_ROWS, parseTag, REQUEST_HEADER, sealLine } from '@rehearse/protocol'
 import { Jobs } from './jobs.ts'
 import { patchOutgoing } from './outgoing.ts'
 import { installClock, installRandomness, Randomness, replayKey, setClock } from './replay.ts'
@@ -98,10 +98,13 @@ function createWriter(file: string) {
   let buffer: string[] = []
   let scheduled = false
   let count = 0
+  let lines = 0
+  const key = process.env.REHEARSE_FILE_KEY ? Buffer.from(process.env.REHEARSE_FILE_KEY, 'hex') : null
   const flush = () => {
     scheduled = false
     if (fd === null || !buffer.length) return
-    const data = Buffer.from(buffer.join(''))
+    const text = buffer.join('')
+    const data = Buffer.from(key ? `${sealLine(key, text, lines++)}\n` : text)
     buffer = []
     for (let done = 0; done < data.length; ) done += writeSync(fd, data, done)
   }

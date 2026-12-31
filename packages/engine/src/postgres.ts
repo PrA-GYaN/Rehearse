@@ -1,12 +1,17 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, createReadStream, createWriteStream, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, createReadStream, createWriteStream, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { DecryptError, decryptStream, encryptStream } from '@rehearse/protocol'
 import pg from 'pg'
 import { docker, remove, track } from './docker.ts'
 
-const IMAGE = 'rehearse-postgres:17-2' // raise the last number when the Dockerfile changes
+const IMAGE = 'rehearse-postgres:17-3' // raise the last number when the Dockerfile changes
+/** Snapshots up to this size are restored into memory. They grow several times when unpacked, and get indexes. */
+const IN_MEMORY_BYTES = 10 * 1024 * 1024
+export const fitsInMemory = (snapshot: string) => statSync(snapshot).size <= IN_MEMORY_BYTES
+
 const dockerDir = path.resolve(import.meta.dirname, '../../../docker')
 
 let image: Promise<unknown> | undefined
@@ -17,8 +22,8 @@ const ensureImage = () => {
   return image
 }
 
-/** Runs a command and waits for it, with a file as its input or output. */
-async function runWithFile(args: string[], files: { input?: string; output?: string }, env: Record<string, string> = {}) {
+/** Runs a command and waits for it, with an encrypted file as its input or output. */
+async function runWithFile(args: string[], key: Buffer, files: { input?: string; output?: string }, env: Record<string, string> = {}) {
   const child = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } })
   let stderr = ''
   child.stderr.on('data', d => { stderr += d })
@@ -26,21 +31,24 @@ async function runWithFile(args: string[], files: { input?: string; output?: str
     child.once('error', reject)
     child.once('close', resolve)
   })
-  const copy = files.output ? pipeline(child.stdout, createWriteStream(files.output, { mode: 0o600 })) : undefined
+  const copy = files.output ? pipeline(child.stdout, encryptStream(key), createWriteStream(files.output, { mode: 0o600 })) : undefined
   if (!copy) child.stdout.resume()
-  if (files.input) await pipeline(createReadStream(files.input), child.stdin).catch(() => {})
+  let damaged: unknown
+  if (files.input) await pipeline(createReadStream(files.input), decryptStream(key), child.stdin).catch(error => { if (error instanceof DecryptError) damaged = error })
   else child.stdin.end()
   const code = await exit
   await copy
+  if (damaged) throw damaged
   if (code !== 0) throw new Error(`docker ${args[0]} failed (${code}): ${stderr.trim()}`)
 }
 
 /** Copies a database into a file. It uses host networking so that `localhost` addresses work. */
-export async function takeSnapshot(databaseUrl: string, file: string) {
+export async function takeSnapshot(databaseUrl: string, file: string, key: Buffer) {
   await ensureImage()
   await runWithFile(
     ['run', '--rm', '--network', 'host', '-e', 'DATABASE_URL', '--entrypoint', 'sh', IMAGE, '-c',
       'exec pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL"'],
+    key,
     { output: file },
     { DATABASE_URL: databaseUrl }, // passed by name, so a password never shows in the process list
   )
@@ -64,17 +72,17 @@ export class ReplayDatabase {
   }
 
   /** With `socketDir`, the server has no network and is reached through a socket in that folder. */
-  static async start(socketDir?: string): Promise<ReplayDatabase> {
+  static async start({ socketDir, inMemory = false }: { socketDir?: string; inMemory?: boolean } = {}): Promise<ReplayDatabase> {
     await ensureImage()
     const clockDir = mkdtempSync(path.join(tmpdir(), 'rehearse-clock-'))
     chmodSync(clockDir, 0o755)
     writeFileSync(path.join(clockDir, 'now'), '+0\n')
     let container = ''
     try {
-      container = await docker('run', '-d', '--rm', '--label', 'rehearse=1', '--memory', '512m',
-        '-v', `${clockDir}:/clock:ro`,
+      container = await docker('run', '-d', '--rm', '--label', 'rehearse=1', '--memory', inMemory ? '1g' : '512m',
+        '-v', `${clockDir}:/clock:ro`, ...(inMemory ? ['--tmpfs', '/memory:mode=1777,size=768m'] : []),
         ...(socketDir ? ['--network', 'none', '-v', `${socketDir}:/shared`] : ['-p', '127.0.0.1::5432']), IMAGE,
-        '-c', 'listen_addresses=*', '-c', 'fsync=off', '-c', 'shared_buffers=64MB',
+        '-c', 'listen_addresses=*', '-c', 'fsync=off', '-c', 'shared_buffers=64MB', '-c', 'max_wal_size=64MB',
         ...(socketDir ? ['-c', 'unix_socket_directories=/var/run/postgresql,/shared'] : []))
       track(container)
       const port = socketDir ? 5432 : Number((await docker('port', container, '5432/tcp')).split('\n')[0]?.split(':').at(-1))
@@ -109,10 +117,11 @@ export class ReplayDatabase {
     }
   }
 
-  restore(file: string) {
+  restore(file: string, key: Buffer) {
     return runWithFile(
       ['exec', '-i', this.container, 'pg_restore', '-h', '/var/run/postgresql', '-U', 'postgres', '-d', 'app',
         '--no-owner', '--no-privileges', '--exit-on-error'],
+      key,
       { input: file },
     )
   }
