@@ -1,0 +1,13 @@
+create table products (id serial primary key, name text not null, price_cents int not null);
+create table carts (id serial primary key, created_at timestamptz not null default now());
+create table cart_items (
+  cart_id int not null references carts, product_id int not null references products,
+  quantity int not null check (quantity > 0), primary key (cart_id, product_id)
+);
+create table orders (
+  id serial primary key, cart_id int not null references carts, total_cents int not null,
+  discount_code text, created_at timestamptz not null default now()
+);
+insert into products(name, price_cents) values
+  ('Notebook', 1000), ('Desk lamp', 2000), ('Pen', 199), ('Mug', 1295),
+  ('Backpack', 4999), ('Sticker', 75), ('Cable', 1149), ('Poster', 1805);
