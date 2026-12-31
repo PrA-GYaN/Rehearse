@@ -5,14 +5,14 @@ import { parseArgs } from 'node:util'
 import { App, loadRecording, rehearse, takeSnapshot } from '@rehearse/engine'
 import { FORMAT_VERSION, type RecordingMeta, recordingFiles } from '@rehearse/protocol'
 import { currentCommit, repoRoot, resolveVersion } from './git.ts'
-import { formatReport, foundDifferences } from './report.ts'
+import { exitCode, formatReport } from './report.ts'
 
 const USAGE = `Usage:
   rehearse record --name <name> [--db <url>] -- <command that starts your app>
   rehearse run --recording <name> --base <branch or ./folder> --candidate <branch or ./folder>
 
 The database defaults to DATABASE_URL.
-Exit codes: 0 no differences, 1 differences found, 2 the rehearsal itself failed.`
+Exit codes: 0 no differences, 1 differences found, 2 the rehearsal itself failed, or can't be trusted.`
 
 class UsageError extends Error {}
 const required = (value: string | undefined, name: string) => {
@@ -71,7 +71,7 @@ async function run(args: string[]): Promise<number> {
     try {
       const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd })
       console.log(formatReport(result))
-      return foundDifferences(result) ? 1 : 0
+      return exitCode(result)
     } finally { candidate.cleanup() }
   } finally { base.cleanup() }
 }

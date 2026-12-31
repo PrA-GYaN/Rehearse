@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -12,6 +13,8 @@ export interface AppOptions {
   eventsFile: string
   mode: 'record' | 'replay'
   env?: Record<string, string>
+  /** Replay only: what the app's clock shows while it starts. */
+  startAt?: number
   /** Show the app's output instead of keeping it for error messages. */
   showOutput?: boolean
 }
@@ -20,6 +23,8 @@ export interface AppOptions {
 export class App {
   output = ''
   port = 0
+  /** Proves to the agent that a request comes from this replayer. New for every run. */
+  readonly key = randomBytes(16).toString('hex')
   readonly #child: ChildProcess
   readonly exited: Promise<void>
 
@@ -33,6 +38,7 @@ export class App {
         ...process.env, ...options.env,
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${agentUrl}`.trim(),
         REHEARSE_EVENTS: options.eventsFile, REHEARSE_MODE: options.mode,
+        ...(options.mode === 'replay' ? { REHEARSE_KEY: this.key, REHEARSE_CLOCK: String(options.startAt ?? '') } : {}),
       },
     })
     const keep = (d: Buffer) => { this.output = (this.output + d).slice(-4000) }

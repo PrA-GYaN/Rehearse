@@ -8,9 +8,10 @@ import { closeSync, openSync, writeSync } from 'node:fs'
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { type AgentEvent, encodeBody, MAX_ROWS, REQUEST_HEADER } from '@rehearse/protocol'
+import { type AgentEvent, encodeBody, MAX_ROWS, parseTag, REQUEST_HEADER } from '@rehearse/protocol'
+import { installClock, installRandomness, Randomness, replayKey, setClock } from './replay.ts'
 
-interface Context { request: number; positions: { next: number }; location: string | null }
+interface Context { request: number; positions: { next: number }; location: string | null; random?: Randomness }
 
 /** Requests that have not finished yet. */
 let active = 0
@@ -20,12 +21,15 @@ const replaying = process.env.REHEARSE_MODE === 'replay'
 if (file) install(file)
 
 function install(file: string) {
-  if (replaying && process.env.NODE_ENV === 'production') {
-    throw new Error('rehearse: replay mode is not allowed when NODE_ENV=production')
-  }
+  const key = replaying ? replayKey(process.env) : null
   const als = new AsyncLocalStorage<Context>()
   const writer = createWriter(file)
-  patchHttp(als, writer)
+  if (key) {
+    if (process.env.REHEARSE_CLOCK) setClock(Number(process.env.REHEARSE_CLOCK))
+    installClock()
+    installRandomness(() => als.getStore()?.random)
+  }
+  patchHttp(als, writer, key)
   patchPg(als, writer)
 }
 
@@ -78,7 +82,7 @@ const toBuffer = (chunk: unknown, encoding: unknown): Buffer =>
     ? Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
     : Buffer.from(chunk as Uint8Array)
 
-function patchHttp(als: AsyncLocalStorage<Context>, writer: Writer) {
+function patchHttp(als: AsyncLocalStorage<Context>, writer: Writer, key: string | null) {
   let next = 1
   const emit = http.Server.prototype.emit
   http.Server.prototype.emit = function (this: http.Server, event: string, ...args: any[]) {
@@ -88,14 +92,17 @@ function patchHttp(als: AsyncLocalStorage<Context>, writer: Writer) {
     }
     if (event !== 'request') return emit.call(this, event, ...args)
     const [req, res] = args as [http.IncomingMessage, http.ServerResponse]
-    let request = next++
-    if (replaying) {
-      request = Number(req.headers[REQUEST_HEADER])
+    const context: Context = { request: next++, positions: { next: 0 }, location: null }
+    if (key) {
+      const tag = parseTag(req.headers[REQUEST_HEADER], key)
       delete req.headers[REQUEST_HEADER]
-      if (!request) return emit.call(this, event, ...args) // the replayer's own checks
+      if (!tag) return emit.call(this, event, ...args) // not sent by the replayer
+      setClock(tag.at)
+      context.request = tag.request
+      context.random = new Randomness(String(tag.request))
     }
-    capture(request, req, res, writer)
-    return als.run({ request, positions: { next: 0 }, location: null }, () => emit.call(this, event, ...args))
+    capture(context.request, req, res, writer)
+    return als.run(context, () => emit.call(this, event, ...args))
   } as typeof emit
 }
 

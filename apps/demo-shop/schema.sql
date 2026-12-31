@@ -1,11 +1,20 @@
 create table products (id serial primary key, name text not null, price_cents int not null);
-create table carts (id serial primary key, created_at timestamptz not null default now());
+create table accounts (
+  id uuid primary key default gen_random_uuid(), email text not null unique, name text not null,
+  password_hash text not null, created_at timestamptz not null default now()
+);
+create table sessions (
+  token_hash text primary key, account_id uuid not null references accounts,
+  expires_at timestamptz not null default now() + interval '1 day'
+);
+create table carts (id serial primary key, account_id uuid references accounts, created_at timestamptz not null default now());
 create table cart_items (
   cart_id int not null references carts, product_id int not null references products,
   quantity int not null check (quantity > 0), primary key (cart_id, product_id)
 );
 create table orders (
-  id serial primary key, cart_id int not null references carts, total_cents int not null,
+  id serial primary key, cart_id int not null references carts, account_id uuid references accounts,
+  reference uuid not null, total_cents int not null,
   discount_code text, created_at timestamptz not null default now()
 );
 insert into products(name, price_cents) values

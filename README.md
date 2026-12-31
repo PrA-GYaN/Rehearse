@@ -30,12 +30,20 @@ rehearse record --name checkout --db postgres://localhost/shop -- node server.js
 rehearse run --recording checkout --base main --candidate my-branch
 ```
 
-Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself failed.
+Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself failed or can't be trusted.
+
+## How logins and IDs are replayed
+
+- **Time:** the app's clock and the database clock both start each request at the moment it was recorded, so old sessions still work.
+- **Randomness:** `Math.random`, `crypto.randomUUID`, `crypto.randomBytes` and similar give both versions the same values. This only works in replay mode, which needs a one-time key and refuses to start when `NODE_ENV=production`.
+- **IDs and tokens:** when a replay creates a different ID or session token, Rehearse swaps it into the later requests that used the recorded one. A cart ID is only swapped where a cart ID belongs, never into a quantity.
+- **Trust check:** the old version's replay is also compared with the recording. If fewer than 95% of requests give the recorded answer, the report starts with a warning, and finding no differences no longer counts as a pass.
 
 ## Current limits
 
 - **Use made-up data only.** Recordings hold full requests and a full database copy, and are not encrypted yet.
 - **Outside services are not blocked yet.** A replayed app that sends emails or charges cards will really do it.
-- IDs created during a replay are not matched yet, so random IDs and login tokens don't work.
+- Requests that overlapped are replayed one after another, so bugs that need overlap are not found.
+- IDs are matched in JSON and form fields named like `id`, `cart_id` or `cartId`, in URLs, and in cookies. IDs inside other text are not.
 - The app must read `DATABASE_URL` and `PORT`, use PostgreSQL 17 or older through `pg`, and take all its requests from one process.
 - Both versions use the packages installed in your working folder, so changed dependencies are not tested.

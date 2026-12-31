@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import express from 'express'
 import type pg from 'pg'
+import { addAccountRoutes, currentAccount } from './accounts.ts'
 import { DISCOUNTS, total } from './pricing.ts'
 
 const CART_LINES = `
@@ -10,6 +12,7 @@ const CART_LINES = `
 export function createApp(db: pg.Pool) {
   const app = express()
   app.use(express.json())
+  addAccountRoutes(app, db)
 
   app.get('/products', async (_req, res) => {
     res.json((await db.query('select id, name, price_cents from products order by id')).rows)
@@ -21,8 +24,9 @@ export function createApp(db: pg.Pool) {
     res.json(rows[0])
   })
 
-  app.post('/carts', async (_req, res) => {
-    const { rows } = await db.query('insert into carts default values returning id, created_at')
+  app.post('/carts', async (req, res) => {
+    const account = await currentAccount(db, req)
+    const { rows } = await db.query('insert into carts(account_id) values ($1) returning id, created_at', [account?.id ?? null])
     res.status(201).json(rows[0])
   })
 
@@ -44,6 +48,7 @@ export function createApp(db: pg.Pool) {
 
   app.post('/carts/:id/checkout', async (req, res) => {
     const code: string | undefined = req.body?.discountCode
+    const account = await currentAccount(db, req)
     const client = await db.connect()
     try {
       await client.query('begin')
@@ -53,8 +58,8 @@ export function createApp(db: pg.Pool) {
         return void res.status(409).json({ error: 'cart is empty' })
       }
       const order = await client.query(
-        'insert into orders(cart_id, total_cents, discount_code) values ($1, $2, $3) returning *',
-        [req.params.id, total(rows, DISCOUNTS[code ?? ''] ?? 0), code ?? null],
+        'insert into orders(cart_id, account_id, reference, total_cents, discount_code) values ($1, $2, $3, $4, $5) returning *',
+        [req.params.id, account?.id ?? null, randomUUID(), total(rows, DISCOUNTS[code ?? ''] ?? 0), code ?? null],
       )
       await client.query('delete from cart_items where cart_id = $1', [req.params.id])
       await client.query('commit')
@@ -65,6 +70,20 @@ export function createApp(db: pg.Pool) {
     } finally {
       client.release()
     }
+  })
+
+  app.get('/orders', async (req, res) => {
+    const account = await currentAccount(db, req)
+    if (!account) return void res.status(401).json({ error: 'not logged in' })
+    res.json((await db.query('select * from orders where account_id = $1 order by id desc', [account.id])).rows)
+  })
+
+  app.get('/orders/:id', async (req, res) => {
+    const account = await currentAccount(db, req)
+    if (!account) return void res.status(401).json({ error: 'not logged in' })
+    const { rows } = await db.query('select * from orders where id = $1 and account_id = $2', [req.params.id, account.id])
+    if (!rows[0]) return void res.status(404).json({ error: 'order not found' })
+    res.json(rows[0])
   })
 
   return app

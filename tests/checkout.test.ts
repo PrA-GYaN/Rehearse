@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, cpSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { expectedRoundingChanges, sendSmokeTraffic } from '../bench/traffic/smoke.ts'
@@ -83,5 +82,5 @@ describe.concurrent('rehearsal', () => {
 
 it('leaves no worktrees or temporary code behind', () => {
   expect(execFileSync('git', ['worktree', 'list'], { cwd: shop.dir, encoding: 'utf8' }).trim().split('\n')).toHaveLength(1)
-  expect(readdirSync(tmpdir()).filter(f => f.startsWith('rehearse-code-') || f.startsWith('rehearse-run-'))).toEqual([])
+  expect(readdirSync(shop.temp).filter(f => f.startsWith('rehearse-'))).toEqual([])
 })

@@ -4,8 +4,15 @@ import path from 'node:path'
 export const FORMAT_VERSION = 1
 /** Rows kept per query. The full result is still covered by `rowCount` and `rowsHash`. */
 export const MAX_ROWS = 200
-/** Sent by the replayer so the agent knows which recorded request this is. */
+/** Sent by the replayer so the agent knows which recorded request this is, and when it happened. */
 export const REQUEST_HEADER = 'x-rehearse-request'
+export interface ReplayTag { request: number; at: number }
+export const formatTag = ({ request, at }: ReplayTag, key: string) => `${request}.${at}.${key}`
+/** Returns null when the header is missing or was not sent by our replayer. */
+export function parseTag(header: unknown, key: string): ReplayTag | null {
+  const match = /^(\d+)\.(\d+)\.(\w+)$/.exec(String(header))
+  return match && match[3] === key ? { request: Number(match[1]), at: Number(match[2]) } : null
+}
 
 export interface Body {
   encoding: 'utf8' | 'base64'
