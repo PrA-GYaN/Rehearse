@@ -179,7 +179,10 @@ function patchPg(als: AsyncLocalStorage<Context>, writer: Writer) {
   pg.Client.prototype.query = function (this: any, config: any, values?: any, callback?: any) {
     const ctx = als.getStore()
     const started = performance.now()
-    const location = callSite() ?? ctx?.location ?? null
+    // Finding the line is the slowest part of recording, so reuse the one the pool already found.
+    // Use it only once: a query made in this one's callback has a line of its own.
+    const location = ctx?.location ?? callSite()
+    if (ctx) ctx.location = null
     const position = ctx ? ctx.positions.next++ : 0
     const params = Array.isArray(values) ? values : (config?.values ?? [])
     const record = (error: any, result: any) => {
