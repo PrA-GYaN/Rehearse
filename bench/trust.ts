@@ -1,0 +1,69 @@
+/**
+ * Measures how far a result can be trusted: false alarms on unchanged code and harmless refactors, and planted bugs found.
+ *   pnpm bench:trust                       about 200 requests, without the bugs that are set aside
+ *   pnpm bench:trust --held-out            also those, to measure and never to tune
+ *   pnpm bench:trust --visitors 102 --repeat 10 --held-out   the full benchmark, 2,000 requests
+ */
+import { mkdirSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { parseArgs } from 'node:util'
+import { loadRecording } from '../packages/engine/src/index.ts'
+import { createShop } from '../tests/fixture.ts'
+import { startOutside } from '../tests/outside.ts'
+import { BUGS, type Case, REFACTORS } from './cases.ts'
+import { sendShopperTraffic } from './traffic/shoppers.ts'
+
+const { values } = parseArgs({ options: {
+  visitors: { type: 'string', default: '10' }, repeat: { type: 'string', default: '1' }, 'at-once': { type: 'string', default: '2' },
+  'held-out': { type: 'boolean', default: false }, only: { type: 'string' },
+} })
+const wanted = (c: Case) => (values['held-out'] || !c.heldOut) && (!values.only || values.only.split(',').some(o => c.file.startsWith(o)))
+const bugs = BUGS.filter(wanted), refactors = REFACTORS.filter(wanted)
+
+interface Result { kind: 'unchanged' | 'refactor' | 'bug'; name: string; heldOut: boolean; ok: boolean; exitCode: number; seconds: number; output: string }
+const results: Result[] = []
+
+const outside = await startOutside()
+const shop = await createShop(outside.env)
+try {
+  for (const [folder, cases] of [['bugs', bugs], ['refactors', refactors]] as const) {
+    for (const c of cases) shop.branch(`${folder}-${c.file}`, () => shop.applyPatch(`bench/${folder}/${c.file}.patch`))
+  }
+  let sent = 0
+  const recorded = await shop.record('trust', async url => { sent = await sendShopperTraffic(url, { visitors: Number(values.visitors), atOnce: 3 }) })
+  if (recorded.code !== 0) throw new Error(recorded.output)
+  const { exchanges } = loadRecording(path.join(shop.dir, '.rehearse/recordings/trust'))
+  // A bug that the traffic never reaches would test the traffic, not Rehearse.
+  const unreached = [...bugs, ...refactors].filter(c => !c.reached(exchanges))
+  if (unreached.length) throw new Error(`the traffic does not reach: ${unreached.map(c => c.file).join(', ')}`)
+  console.log(`Recorded ${sent} requests, which reach all ${bugs.length} bugs and ${refactors.length} refactors.\n`)
+
+  const jobs: [Result['kind'], string, string, boolean][] = [
+    ...(values.only ? [] : Array.from({ length: Number(values.repeat) }, (_, i) => ['unchanged', `Unchanged code, run ${i + 1}`, 'main', false] as [Result['kind'], string, string, boolean])),
+    ...refactors.map(c => ['refactor', c.name, `refactors-${c.file}`, false] as [Result['kind'], string, string, boolean]),
+    ...bugs.map(c => ['bug', c.name, `bugs-${c.file}`, c.heldOut === true] as [Result['kind'], string, string, boolean]),
+  ]
+  await Promise.all(Array.from({ length: Number(values['at-once']) }, async () => {
+    for (let job = jobs.shift(); job; job = jobs.shift()) {
+      const [kind, name, branch, heldOut] = job
+      const started = performance.now()
+      const { code, output } = await shop.run('--recording', 'trust', '--base', 'main', '--candidate', branch, '--migrate', 'node src/migrate.ts')
+      const result = { kind, name, heldOut, ok: code === (kind === 'bug' ? 1 : 0), exitCode: code, seconds: (performance.now() - started) / 1000, output }
+      results.push(result)
+      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${heldOut ? ', set aside' : ''}`)
+      if (!result.ok && !heldOut) console.log(output.trim().replace(/^/gm, '         '))
+    }
+  }))
+} finally {
+  await shop.destroy()
+  outside.close()
+}
+
+const count = (kind: Result['kind']) => { const all = results.filter(r => r.kind === kind); return `${all.filter(r => r.ok).length} of ${all.length}` }
+console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nBugs caught: ${count('bug')}`)
+const file = path.resolve('.rehearse/bench/trust.json')
+mkdirSync(path.dirname(file), { recursive: true })
+writeFileSync(file, JSON.stringify(results.map(r => (r.heldOut ? { ...r, output: 'not kept, so that it is never tuned to' } : r)), null, 2))
+// Up to 2 of the 20 bugs may be missed, but a false alarm never passes.
+const missed = results.filter(r => r.kind === 'bug' && !r.ok).length
+process.exitCode = results.some(r => r.kind !== 'bug' && !r.ok) || missed > 2 || results.some(r => r.exitCode === 2) ? 1 : 0

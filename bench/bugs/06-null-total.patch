@@ -1,0 +1,13 @@
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..c13555a 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -50,7 +50,7 @@ export function addOrderRoutes(app: Express, db: pg.Pool) {
+     const account = await currentAccount(db, req)
+     if (!account) return void res.status(401).json({ error: 'not logged in' })
+     const { rows } = await db.query(
+-      `select count(*)::int as orders, coalesce(sum(o.total_cents), 0)::int as spent_cents, max(o.created_at) as last_order_at
++      `select count(*)::int as orders, sum(o.total_cents)::int as spent_cents, max(o.created_at) as last_order_at
+        from orders o where o.account_id = $1 and o.cancelled_at is null`, [account.id])
+     res.json(rows[0])
+   })

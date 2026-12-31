@@ -20,6 +20,7 @@ pnpm install
 pnpm test        # unit tests
 pnpm test:e2e    # records the demo shop, then replays it against several branches
 pnpm bench       # speed and overhead, about two minutes
+pnpm bench:trust # false alarms and planted bugs, about 200 requests
 ```
 
 On your own app, from its folder. Put `packages/cli/src/main.ts` on your path as `rehearse`, or call it with `node`:
@@ -50,9 +51,35 @@ Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself 
 
 If your change has a migration, add `--migrate "<command>"`. New tables and columns are listed separately, not counted as differences.
 
+## What is ignored
+
+A tool that ignores too much finds nothing, so every report lists each ignored field, the reason and how often it happened.
+
+- **Timestamps** less than 5 seconds apart, and random IDs and tokens that both versions created.
+- **Noise:** when something differs, the old version is replayed a second time. A field that changes between two runs of the same code is ignored on that route, but it must still exist and keep its type.
+- **Never ignored automatically:** prices, amounts, quantities, statuses and other fields with such names.
+- **Your own rules**, in `rehearse.config.ts` in the folder where you run Rehearse. Each needs a reason:
+
+```ts
+export default {
+  ignore: [{ route: 'GET /products/*', field: '$.version', reason: 'build number' }],
+  unordered: [{ route: 'GET /products', field: '$[].tags', reason: 'tags have no order' }],
+  protect: ['points'],   // never ignored as noise
+  secrets: ['phone'],    // never shown
+}
+```
+
+## Passwords and tokens
+
+A login can't be replayed without its password, so recordings hold secrets. They are encrypted with a key in `~/.config/rehearse/key`, or in `REHEARSE_SECRET` (64 hexadecimal characters). Without that key a recording can't be opened. Reports show `(hidden)` instead of passwords, tokens, cookies and the fields you list, also where they appear inside other text. Secrets shorter than 6 characters are only hidden in their own field.
+
+## How it is tested
+
+`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug.
+
 ## Current limits
 
-- **Use made-up data only.** Recordings hold full requests and a full database copy, and are not encrypted yet.
+- **Use made-up data only.** Personal data, such as names and email addresses, is not masked in reports.
 - Requests that overlapped are replayed one after another, so bugs that need overlap are not found.
 - IDs are matched in JSON and form fields named like `id`, `cart_id` or `cartId`, in URLs, and in cookies. IDs inside other text are not.
 - The app must read `DATABASE_URL` and `PORT`, use PostgreSQL 17 or older through `pg`, and take all its requests from one process.

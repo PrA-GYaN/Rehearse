@@ -6,7 +6,7 @@ import { type Exchange, formatTag, IDLE_HEADER, type OutgoingEvent, REQUEST_HEAD
 import { App, agentEnv } from './app.ts'
 import { type Sandbox, sandboxArgs } from './container.ts'
 import { IdMap, type Outgoing, type Reply, type Swap } from './ids.ts'
-import { ReplayDatabase } from './postgres.ts'
+import { fitsInMemory, ReplayDatabase } from './postgres.ts'
 import { Stub } from './stub.ts'
 
 export interface Side { name: string; cwd: string }
@@ -15,6 +15,7 @@ export interface Plan {
   /** Outgoing calls that no request started, such as those made while starting. */
   background: OutgoingEvent[]
   snapshot: string
+  key: Buffer
   command: string[]
   /** Runs in each version's folder before its app starts. */
   migrate?: string | undefined
@@ -38,6 +39,8 @@ export interface Run {
 
 const PORT = 3000 // each app has a private network, so this is always free
 export const JOB_LIMIT_MS = 30_000
+/** Includes creating the container, which is slow on a busy disk. An app that crashes is noticed at once. */
+const START_LIMIT_MS = 120_000
 const SKIP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'expect'])
 
 function call(socketPath: string, method: string, url: string, headers: http.OutgoingHttpHeaders, body?: Buffer, timeout = 30_000) {
@@ -80,11 +83,11 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
   chmodSync(sockets, 0o777) // the database server runs as another user; the folder above is private
   const [gate, stubSocket, eventsFile] = [path.join(shared, 'app.sock'), path.join(shared, 'stub.sock'), path.join(shared, 'events.ndjson')]
 
-  const db = await ReplayDatabase.start(sockets)
+  const db = await ReplayDatabase.start({ socketDir: sockets, inMemory: fitsInMemory(plan.snapshot) })
   const ids = new IdMap()
   const stub = new Stub(recording, plan.background, ids)
   try {
-    await db.restore(plan.snapshot)
+    await db.restore(plan.snapshot, plan.key)
     const startAt = recording[0]?.request.at ?? Date.now()
     db.setClock(startAt)
     const sandbox: Sandbox = { database: db.container, cwd: side.cwd, root: plan.root, shared }
@@ -102,7 +105,7 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
     const swaps: Run['swaps'] = new Map()
     const unfinished: Run['unfinished'] = new Map()
     try {
-      await app.listening(eventsFile)
+      await app.listening(eventsFile, START_LIMIT_MS)
       for (const exchange of recording) {
         const { request } = exchange.request
         const outgoing = ids.swap(exchange)
@@ -114,7 +117,7 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
           if (waiting.length) unfinished.set(request, waiting)
         } catch (error) {
           // Give a crashing app time to finish exiting.
-          await Promise.race([app.exited, new Promise(r => setTimeout(r, 3000))])
+          await Promise.race([app.exited, new Promise(r => setTimeout(r, 10_000))])
           const reason = app.running ? (error as Error).message : `the app crashed\n${app.output.trim()}`
           stoppedAt = { request, reason }
           break

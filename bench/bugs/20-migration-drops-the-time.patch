@@ -1,0 +1,7 @@
+diff --git a/migrations/002-change.sql b/migrations/002-change.sql
+new file mode 100644
+index 0000000..44fdb46
+--- /dev/null
++++ b/migrations/002-change.sql
+@@ -0,0 +1 @@
++alter table orders alter column created_at type date;

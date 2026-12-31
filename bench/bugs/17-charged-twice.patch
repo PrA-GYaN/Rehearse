@@ -1,0 +1,15 @@
+diff --git a/src/services.ts b/src/services.ts
+index 661d221..6acbe49 100644
+--- a/src/services.ts
++++ b/src/services.ts
+@@ -8,6 +8,10 @@ export async function charge(reference: string, amountCents: number): Promise<st
+     method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': reference },
+     body: JSON.stringify({ reference, amount_cents: amountCents }),
+   })
++  if (res.status !== 200) await fetch(`${process.env.PAYMENTS_URL}/charges`, {
++    method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': reference },
++    body: JSON.stringify({ reference, amount_cents: amountCents }),
++  })
+   if (!res.ok) throw new Error(`payment failed with status ${res.status}`)
+   return ((await res.json()) as { id: string }).id
+ }

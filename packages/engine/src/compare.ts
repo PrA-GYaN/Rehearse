@@ -74,12 +74,33 @@ export const newTokens = (base: IdMap, candidate: IdMap): SameValue => (a, b) =>
   return text !== a && text === candidate.recordedText(b) ? 'random values, new in both versions' : null
 }
 
-export function compareResponses(base: ResponseEvent, candidate: ResponseEvent, same?: SameValue): Comparison {
+/** Puts the items of lists without a fixed order in the order that the other side has. */
+function alignLists(base: unknown, candidate: unknown, path: string, unordered: (path: string) => string | null, out: Comparison, same?: SameValue): unknown {
+  if (isObject(base) && isObject(candidate)) {
+    return Object.fromEntries(Object.entries(candidate).map(([k, v]) => [k, alignLists(base[k], v, `${path}.${k}`, unordered, out, same)]))
+  }
+  if (!Array.isArray(base) || !Array.isArray(candidate)) return candidate
+  let items: unknown[] = candidate
+  const reason = unordered(path)
+  if (reason) {
+    const rest = [...candidate]
+    const taken = base.map(a => {
+      const at = rest.findIndex(b => !compareValues(a, b, path, { differences: [], ignored: [] }, same).differences.length)
+      return at === -1 ? null : { item: rest.splice(at, 1)[0] }
+    })
+    items = [...taken.map(t => (t ? t.item : rest.shift())).slice(0, candidate.length), ...rest]
+    if (items.some((item, i) => item !== candidate[i])) out.ignored.push({ path, reason })
+  }
+  return items.map((item, i) => alignLists(base[i], item, `${path}[${i}]`, unordered, out, same))
+}
+
+export function compareResponses(base: ResponseEvent, candidate: ResponseEvent, same?: SameValue, unordered?: (path: string) => string | null): Comparison {
   const out: Comparison = { differences: [], ignored: [] }
   compareValues(base.status, candidate.status, 'status', out)
   for (const h of HEADERS) compareValues(base.headers[h], candidate.headers[h], `header.${h}`, out, same)
   compareValues(cookies(base), cookies(candidate), 'cookie', out, same)
-  return compareValues(parseBody(base.headers, base.body), parseBody(candidate.headers, candidate.body), '$', out, same)
+  const [a, b] = [parseBody(base.headers, base.body), parseBody(candidate.headers, candidate.body)]
+  return compareValues(a, unordered ? alignLists(a, b, '$', unordered, out, same) : b, '$', out, same)
 }
 
 const callLabel = (call: OutgoingEvent) => `call ${call.method} ${call.url.split('?')[0]}`

@@ -14,6 +14,8 @@ export interface AppOptions {
   mode: 'record' | 'replay'
   env?: Record<string, string>
   key?: string
+  /** Encrypts the events file. */
+  fileKey?: Buffer
   /** Set when `command` starts a container, so that it can be stopped by name. */
   container?: string
   /** Show the app's output instead of keeping it for error messages. */
@@ -32,6 +34,7 @@ export class App {
   readonly key: string
   readonly #child: ChildProcess
   readonly #container: string | undefined
+  readonly #fileKey: Buffer | undefined
   readonly exited: Promise<void>
 
   constructor(options: AppOptions) {
@@ -39,10 +42,15 @@ export class App {
     const [bin, ...args] = options.command
     if (!bin) throw new Error('no command given to start the app')
     this.#container = options.container
+    this.#fileKey = options.fileKey
     this.#child = spawn(bin, args, {
       cwd: options.cwd,
       stdio: ['ignore', options.showOutput ? 'inherit' : 'pipe', options.showOutput ? 'inherit' : 'pipe'],
-      env: { ...process.env, ...agentEnv(options.eventsFile, options.mode), ...options.env },
+      env: {
+        ...process.env, ...agentEnv(options.eventsFile, options.mode), ...options.env,
+        // The app gets the key of this recording only, never the user's own.
+        REHEARSE_SECRET: undefined, REHEARSE_FILE_KEY: options.fileKey?.toString('hex'),
+      },
     })
     const keep = (d: Buffer) => { this.output = (this.output + d).slice(-4000) }
     this.#child.stdout?.on('data', keep)
@@ -61,7 +69,7 @@ export class App {
 
   async listening(eventsFile: string, timeoutMs = 30_000) {
     for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; ) {
-      const event = readEvents(eventsFile).find(e => e.type === 'listening')
+      const event = readEvents(eventsFile, this.#fileKey).find(e => e.type === 'listening')
       if (event) {
         this.port = event.port
         return

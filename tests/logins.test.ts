@@ -33,7 +33,7 @@ async function addOldSession(url: string) {
 beforeAll(async () => {
   shop = await createShop()
   shop.branch('extra-random', edit('src/accounts.ts', `const token = randomBytes(32)`, `randomBytes(8)\n    const token = randomBytes(32)`))
-  shop.branch('leak', edit('src/app.ts', `where account_id = $1 order by`, `where $1::uuid is not null order by`))
+  shop.branch('leak', edit('src/orders.ts', `where o.account_id = $1 order by`, `where $1::uuid is not null order by`))
   shop.branch('script-cookie', edit('src/accounts.ts', 'httpOnly: true, ', ''))
   shop.branch('no-logins', edit('src/accounts.ts', 's.expires_at > now()', 's.expires_at < now()'))
   expires = await addOldSession(shop.databaseUrl)

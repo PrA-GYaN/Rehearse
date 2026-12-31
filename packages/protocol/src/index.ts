@@ -1,7 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { openLine } from './crypto.ts'
 
-export const FORMAT_VERSION = 2
+export * from './crypto.ts'
+
+export const FORMAT_VERSION = 3
 /** Rows kept per query. The full result is still covered by `rowCount` and `rowsHash`. */
 export const MAX_ROWS = 200
 /** Sent by the replayer so the agent knows which recorded request this is, and when it happened. */
@@ -89,6 +92,9 @@ export interface RecordingMeta {
   /** App folder, relative to the repository root. */
   appDir: string
   commit: string | null
+  /** With the user's key, this gives the key of the recording. */
+  salt: string
+  keyCheck: string
 }
 
 export interface Exchange {
@@ -111,14 +117,15 @@ export const encodeBody = (buf: Buffer): Body => {
 }
 export const decodeBody = (body: Body): Buffer => Buffer.from(body.data, body.encoding)
 
-/** Reads every whole line. A half-written last line is ignored here and caught by the end event. */
-export function readEvents(file: string): AgentEvent[] {
+/**
+ * Reads every whole line. A half-written last line is ignored here and caught by the end event.
+ * With a key, each line is encrypted and holds one or more events.
+ */
+export function readEvents(file: string, key?: Buffer): AgentEvent[] {
   if (!existsSync(file)) return []
   const text = readFileSync(file, 'utf8')
-  return text
-    .slice(0, text.lastIndexOf('\n') + 1)
-    .split('\n')
-    .filter(Boolean)
+  const lines = text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean)
+  return (key ? lines.flatMap((line, i) => openLine(key, line, i).split('\n').filter(Boolean)) : lines)
     .map(line => JSON.parse(line) as AgentEvent)
 }
 

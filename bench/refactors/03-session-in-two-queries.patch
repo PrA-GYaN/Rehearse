@@ -1,0 +1,17 @@
+diff --git a/src/accounts.ts b/src/accounts.ts
+index 7c7bf8e..425ded9 100644
+--- a/src/accounts.ts
++++ b/src/accounts.ts
+@@ -24,9 +24,9 @@ const sessionToken = (req: Request) => /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.
+ export async function currentAccount(db: pg.Pool, req: Request): Promise<Account | null> {
+   const token = sessionToken(req)
+   if (!token) return null
+-  const { rows } = await db.query(
+-    `select a.id, a.email, a.name, a.phone from sessions s join accounts a on a.id = s.account_id
+-     where s.token_hash = $1 and s.expires_at > now()`, [sha256(token)])
++  const session = (await db.query('select account_id from sessions where token_hash = $1 and expires_at > now()', [sha256(token)])).rows[0]
++  if (!session) return null
++  const { rows } = await db.query('select phone, name, email, id from accounts where id = $1', [session.account_id])
+   return rows[0] ?? null
+ }
+ 

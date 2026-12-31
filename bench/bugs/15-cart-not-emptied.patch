@@ -1,0 +1,12 @@
+diff --git a/src/app.ts b/src/app.ts
+index 566d887..feb8187 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -80,7 +80,6 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
+         'insert into order_items(order_id, product_id, quantity, price_cents) select $1, i.product_id, i.quantity, p.price_cents from cart_items i join products p on p.id = i.product_id where i.cart_id = $2',
+         [id, req.params.id],
+       )
+-      await client.query('delete from cart_items where cart_id = $1', [req.params.id])
+       const chargeId = await charge(reference, total_cents)
+       if (chargeId) await client.query('insert into payments(order_id, charge_id, amount_cents) values ($1, $2, $3)', [id, chargeId, total_cents])
+       await client.query('commit')

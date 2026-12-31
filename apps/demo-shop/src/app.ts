@@ -4,6 +4,7 @@ import type pg from 'pg'
 import type { PgBoss } from 'pg-boss'
 import { addAccountRoutes, currentAccount } from './accounts.ts'
 import { queueReceipt } from './jobs.ts'
+import { addOrderRoutes } from './orders.ts'
 import { DISCOUNTS, total } from './pricing.ts'
 import { charge } from './services.ts'
 
@@ -12,12 +13,22 @@ const CART_LINES = `
   from cart_items i join products p on p.id = i.product_id
   where i.cart_id = $1 order by p.id`
 
+const PAGE_SIZE = 3
+
 export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
   const app = express()
   app.use(express.json())
   addAccountRoutes(app, db)
+  addOrderRoutes(app, db)
 
-  app.get('/products', async (_req, res) => {
+  app.get('/products', async (req, res) => {
+    const page = Number(req.query.page)
+    if (page) {
+      const order = req.query.sort === 'price' ? 'price_cents, id' : 'id'
+      const { rows } = await db.query(`select id, name, price_cents from products order by ${order} limit $1 offset $2`, [PAGE_SIZE, (page - 1) * PAGE_SIZE])
+      const { total } = (await db.query('select count(*)::int as total from products')).rows[0]
+      return void res.json({ page, items: rows, has_more: (page - 1) * PAGE_SIZE + rows.length < total })
+    }
     res.json((await db.query('select id, name, price_cents from products order by id')).rows)
   })
 
@@ -64,8 +75,12 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
         'insert into orders(cart_id, account_id, reference, total_cents, discount_code) values ($1, $2, $3, $4, $5) returning *',
         [req.params.id, account?.id ?? null, randomUUID(), total(rows, DISCOUNTS[code ?? ''] ?? 0), code ?? null],
       )
-      await client.query('delete from cart_items where cart_id = $1', [req.params.id])
       const { id, reference, total_cents } = order.rows[0]
+      await client.query(
+        'insert into order_items(order_id, product_id, quantity, price_cents) select $1, i.product_id, i.quantity, p.price_cents from cart_items i join products p on p.id = i.product_id where i.cart_id = $2',
+        [id, req.params.id],
+      )
+      await client.query('delete from cart_items where cart_id = $1', [req.params.id])
       const chargeId = await charge(reference, total_cents)
       if (chargeId) await client.query('insert into payments(order_id, charge_id, amount_cents) values ($1, $2, $3)', [id, chargeId, total_cents])
       await client.query('commit')
@@ -77,20 +92,6 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
     } finally {
       client.release()
     }
-  })
-
-  app.get('/orders', async (req, res) => {
-    const account = await currentAccount(db, req)
-    if (!account) return void res.status(401).json({ error: 'not logged in' })
-    res.json((await db.query('select * from orders where account_id = $1 order by id desc', [account.id])).rows)
-  })
-
-  app.get('/orders/:id', async (req, res) => {
-    const account = await currentAccount(db, req)
-    if (!account) return void res.status(401).json({ error: 'not logged in' })
-    const { rows } = await db.query('select * from orders where id = $1 and account_id = $2', [req.params.id, account.id])
-    if (!rows[0]) return void res.status(404).json({ error: 'order not found' })
-    res.json(rows[0])
   })
 
   return app

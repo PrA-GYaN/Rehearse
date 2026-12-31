@@ -4,18 +4,24 @@ import path from 'node:path'
 import { type Exchange, FORMAT_VERSION, type OutgoingEvent, readEvents, type RecordingMeta, recordingFiles, toExchanges } from '@rehearse/protocol'
 import { type Comparison, compareCalls, compareJobs, compareResponses, type Difference, newTokens } from './compare.ts'
 import { compareDatabases, type DatabaseComparison } from './database.ts'
-import { type Swap, urlPattern } from './ids.ts'
+import { urlPattern } from './ids.ts'
+import { openRecordingKey } from './key.ts'
 import { type Run, replay, type Side } from './replay.ts'
+import { type Config, DATABASE, fieldOf, Rules, routeOf } from './rules.ts'
+import { Secrets } from './secrets.ts'
 
 export * from './app.ts'
 export * from './compare.ts'
 export * from './database.ts'
 export { removeAll } from './docker.ts'
 export * from './ids.ts'
+export { newRecordingKey } from './key.ts'
 export * from './postgres.ts'
 export * from './replay.ts'
+export * from './rules.ts'
+export { HIDDEN, Secrets } from './secrets.ts'
 
-export interface RequestResult extends Comparison { request: number; method: string; url: string; base: Exchange; candidate: Exchange; swaps: { base: Swap[]; candidate: Swap[] } }
+export interface RequestResult extends Comparison { request: number; method: string; url: string; route: string; swapped: number }
 /** How well base's replay repeats the recording. If it is low, both sides may be failing in the same way. */
 export interface Fidelity { matched: number; total: number; mismatches: ({ request: number; method: string; url: string } & Comparison)[] }
 export const MIN_FIDELITY = 0.95
@@ -32,18 +38,21 @@ export interface Rehearsal {
   unfinished: number
   /** The candidate crashed or hung here, while base answered. */
   candidateStopped: Run['stoppedAt']
+  /** Fields that changed when base was replayed again, but can't be ignored. Null when a second replay wasn't needed. */
+  unstable: string[] | null
 }
 
-export interface Recording { meta: RecordingMeta; exchanges: Exchange[]; background: OutgoingEvent[]; snapshot: string }
+export interface Recording { meta: RecordingMeta; exchanges: Exchange[]; background: OutgoingEvent[]; snapshot: string; key: Buffer }
 
 export function loadRecording(dir: string): Recording {
   const files = recordingFiles(dir)
   const meta = JSON.parse(readFileSync(files.meta, 'utf8')) as RecordingMeta
   if (meta.version !== FORMAT_VERSION) throw new Error(`recording format ${meta.version} is not supported, record it again`)
-  const events = readEvents(files.events)
+  const key = openRecordingKey(meta)
+  const events = readEvents(files.events, key)
   const exchanges = toExchanges(events)
   if (!exchanges.length) throw new Error('the recording has no requests')
-  return { meta, exchanges, snapshot: files.snapshot, background: events.filter(e => e.type === 'outgoing').filter(e => e.request === null) }
+  return { meta, exchanges, key, snapshot: files.snapshot, background: events.filter(e => e.type === 'outgoing').filter(e => e.request === null) }
 }
 
 /** Timers run at different moments in every replay, so only the addresses are compared, not the number of calls. */
@@ -56,41 +65,84 @@ function compareBackground(base: OutgoingEvent[], candidate: OutgoingEvent[]): D
   ]
 }
 
-async function compareFinalData(a: Run, b: Run): Promise<DatabaseComparison> {
+async function compareFinalData(a: Run, b: Run, isSecret: (name: string) => boolean): Promise<DatabaseComparison> {
   const [x, y] = [a.db.connect(), b.db.connect()]
   try {
     await Promise.all([x.connect(), y.connect()])
-    return await compareDatabases({ db: x, ids: a.ids }, { db: y, ids: b.ids })
+    return await compareDatabases({ db: x, ids: a.ids }, { db: y, ids: b.ids }, isSecret)
   } finally {
     await Promise.allSettled([x.end(), y.end()])
   }
 }
 
-export interface RehearseOptions { root: string; migrate?: string | undefined }
+export interface RehearseOptions { root: string; migrate?: string | undefined; config?: Config }
 
-export async function rehearse(recordingDir: string, base: Side, candidate: Side, options: RehearseOptions): Promise<Rehearsal> {
+export async function rehearse(recordingDir: string, base: Side, candidate: Side, { config = {}, ...options }: RehearseOptions): Promise<Rehearsal> {
   const recording = loadRecording(recordingDir)
-  const { exchanges, background, snapshot, meta } = recording
+  const { exchanges, background, snapshot, key, meta } = recording
+  const secrets = new Secrets(config.secrets)
+  for (const [name, value] of Object.entries(process.env)) if (secrets.isSecret(name)) secrets.add(value)
+  for (const e of exchanges) secrets.learnExchange(e)
   const workDir = mkdtempSync(path.join(tmpdir(), 'rehearse-run-'))
   const runs: Run[] = []
+  const start = async (side: Side) => {
+    const run = await replay({ exchanges, background, snapshot, key, command: meta.command, workDir, ...options }, side)
+    runs.push(run)
+    for (const e of run.exchanges.values()) secrets.learnExchange(e)
+    return run
+  }
   try {
     // allSettled, so a failure on one side never leaves the other side's containers behind
-    const plan = { exchanges, background, snapshot, command: meta.command, workDir, ...options }
-    const [a, b] = await Promise.allSettled([base, candidate].map(async side => {
-      const run = await replay(plan, side)
-      runs.push(run)
-      return run
-    }))
-    if (a?.status !== 'fulfilled') throw new Error(`base failed: ${a?.reason?.message}`, { cause: a?.reason })
-    if (b?.status !== 'fulfilled') throw new Error(`candidate failed: ${b?.reason?.message}`, { cause: b?.reason })
-    return await compareRuns(exchanges, a.value, b.value)
+    const [a, b] = await Promise.allSettled([start(base), start(candidate)])
+    if (a.status !== 'fulfilled') throw new Error(`base failed: ${a.reason?.message}`, { cause: a.reason })
+    if (b.status !== 'fulfilled') throw new Error(`candidate failed: ${b.reason?.message}`, { cause: b.reason })
+    const rules = new Rules(config)
+    const result = await compareRuns(exchanges, a.value, b.value, rules, secrets)
+    if (!hasDifferences(result) && !result.fidelity.mismatches.length) return hide(result, secrets)
+
+    // Replay base again. What changes without a change in the code is noise.
+    const again = await start({ name: `${base.name}-again`, cwd: base.cwd })
+    if (again.stoppedAt) throw new Error(`base stopped at request ${again.stoppedAt.request} when it was replayed again: ${again.stoppedAt.reason}`)
+    const repeat = await compareRuns(exchanges, a.value, again, rules, secrets)
+    const unstable = [
+      ...repeat.results.flatMap(r => rules.learnNoise(r.route, r.differences).map(d => `${r.route} ${fieldOf(d.path)}`)),
+      ...rules.learnNoise(DATABASE, repeat.database?.differences ?? []).map(d => `${DATABASE} ${fieldOf(d.path)}`),
+    ]
+    return hide({ ...applyRules(result, rules), unstable: [...new Set(unstable)] }, secrets)
+  } catch (error) {
+    throw new Error(secrets.text((error as Error).message)) // without the cause, which could show a secret
   } finally {
     await Promise.all(runs.map(r => r.db.stop()))
     rmSync(workDir, { recursive: true, force: true })
   }
 }
 
-async function compareRuns(exchanges: Exchange[], base: Run, candidate: Run): Promise<Rehearsal> {
+export const hasDifferences = (r: Rehearsal) => r.candidateStopped !== null || r.results.some(x => x.differences.length > 0)
+  || r.background.length > 0 || (r.database?.differences.length ?? 0) > 0
+
+function applyRules(r: Rehearsal, rules: Rules): Rehearsal {
+  const mismatches = r.fidelity.mismatches.map(m => rules.apply(routeOf(m.method, m.url), m)).filter(m => m.differences.length)
+  return {
+    ...r, results: r.results.map(x => rules.apply(x.route, x)), database: r.database && rules.apply(DATABASE, r.database),
+    fidelity: { ...r.fidelity, mismatches, matched: r.fidelity.total - mismatches.length },
+  }
+}
+
+/** The last step before a result leaves this package. */
+function hide(r: Rehearsal, secrets: Secrets): Rehearsal {
+  const clean = <T extends Comparison>(c: T): T => ({
+    ...c, differences: c.differences.map(d => secrets.difference(d)), ignored: c.ignored.map(i => ({ ...i, path: secrets.text(i.path) })),
+  })
+  const about = <T extends Comparison & { url: string }>(c: T): T => ({ ...clean(c), url: secrets.text(c.url) })
+  return {
+    ...r, results: r.results.map(x => ({ ...about(x), route: secrets.text(x.route) })), fidelity: { ...r.fidelity, mismatches: r.fidelity.mismatches.map(about) },
+    database: r.database && clean(r.database), background: r.background.map(d => secrets.difference(d)),
+    candidateStopped: r.candidateStopped && { ...r.candidateStopped, reason: secrets.text(r.candidateStopped.reason) },
+    unstable: r.unstable?.map(u => secrets.text(u)) ?? null,
+  }
+}
+
+async function compareRuns(exchanges: Exchange[], base: Run, candidate: Run, rules: Rules, secrets: Secrets): Promise<Rehearsal> {
   if (base.stoppedAt) throw new Error(`base stopped at request ${base.stoppedAt.request}: ${base.stoppedAt.reason}`)
   const results: RequestResult[] = []
   const fidelity: Fidelity = { matched: 0, total: exchanges.length, mismatches: [] }
@@ -101,8 +153,10 @@ async function compareRuns(exchanges: Exchange[], base: Run, candidate: Run): Pr
     const y = candidate.exchanges.get(request.request)
     if (!x) throw new Error(`base has no result for request ${request.request}`)
     const about = { request: request.request, method: request.method, url: request.url }
+    const route = routeOf(request.method, request.url)
+    const unordered = rules.unordered(route)
     const matches = (from: unknown, to: unknown, field: string) => (base.ids.isPair(from, to, field) ? 'matched ID' : null)
-    const health = compareCalls(recorded.outgoing, x.outgoing, matches, compareResponses(response, x.response, matches))
+    const health = rules.apply(route, compareCalls(recorded.outgoing, x.outgoing, matches, compareResponses(response, x.response, matches, unordered)))
     if (health.differences.length) fidelity.mismatches.push({ ...about, ...health })
     else fidelity.matched++
     if (!y) {
@@ -110,15 +164,15 @@ async function compareRuns(exchanges: Exchange[], base: Run, candidate: Run): Pr
       throw new Error(`candidate has no result for request ${request.request}`)
     }
     const unfinished = { base: base.unfinished.get(request.request) ?? [], candidate: candidate.unfinished.get(request.request) ?? [] }
-    const comparison = compareCalls(x.outgoing, y.outgoing, same, compareResponses(x.response, y.response, same))
+    const comparison = compareCalls(x.outgoing, y.outgoing, same, compareResponses(x.response, y.response, same, unordered))
     results.push({
-      ...about, base: x, candidate: y, ...compareJobs(x.jobs, y.jobs, unfinished, comparison),
-      swaps: { base: base.swaps.get(request.request) ?? [], candidate: candidate.swaps.get(request.request) ?? [] },
+      ...about, route, ...rules.apply(route, compareJobs(x.jobs, y.jobs, unfinished, comparison)),
+      swapped: base.swaps.get(request.request)?.length ?? 0,
     })
   }
+  const database = candidate.stoppedAt ? null : await compareFinalData(base, candidate, secrets.isSecret)
   return {
-    total: exchanges.length, results, fidelity, candidateStopped: candidate.stoppedAt, unfinished: base.unfinished.size,
-    database: candidate.stoppedAt ? null : await compareFinalData(base, candidate),
-    background: compareBackground(base.background, candidate.background),
+    total: exchanges.length, results, fidelity, candidateStopped: candidate.stoppedAt, unfinished: base.unfinished.size, unstable: null,
+    database: database && rules.apply(DATABASE, database), background: compareBackground(base.background, candidate.background),
   }
 }

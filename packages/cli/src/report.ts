@@ -1,4 +1,4 @@
-import { type Difference, isReliable, type Rehearsal } from '@rehearse/engine'
+import { DATABASE, type Difference, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
 
 const SHOWN = 10
 const show = (v: unknown) => {
@@ -6,14 +6,21 @@ const show = (v: unknown) => {
   return text.length > 80 ? `${text.slice(0, 77)}...` : text
 }
 const line = (d: Difference) =>
+  d.kind === 'changed' && d.base === HIDDEN && d.candidate === HIDDEN ? `${d.path}: changed ${HIDDEN}` :
   d.kind === 'changed' ? `${d.path}: ${show(d.base)} -> ${show(d.candidate)}`
   : d.kind === 'missing' ? `${d.path}: missing, was ${show(d.base)}`
   : `${d.path}: new, ${show(d.candidate)}`
 
-export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished }: Rehearsal): string {
+export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable }: Rehearsal): string {
   const changed = results.filter(r => r.differences.length)
-  const ignored = Map.groupBy(results.flatMap(r => r.ignored).concat(database?.ignored ?? []), i => i.reason)
-  const swapped = results.reduce((n, r) => n + r.swaps.base.length, 0)
+  const ignored = new Map<string, number>()
+  for (const { route, ignored: found } of [...results, { route: DATABASE, ignored: database?.ignored ?? [] }]) {
+    for (const i of found) {
+      const key = `- ${route} ${fieldOf(i.path)}: ${i.reason}`
+      ignored.set(key, (ignored.get(key) ?? 0) + 1)
+    }
+  }
+  const swapped = results.reduce((n, r) => n + r.swapped, 0)
   const out: string[] = []
   if (!isReliable(fidelity)) {
     const percent = Math.floor((fidelity.matched / fidelity.total) * 100)
@@ -36,13 +43,12 @@ export function formatReport({ total, results, candidateStopped, fidelity, datab
   if (!database) out.push('', 'The final database was not compared, because the new version did not finish.')
   if (unfinished) out.push('', `Jobs from ${unfinished} requests did not finish in time, also in the base version.`)
   if (candidateStopped) out.push('', `The new version stopped at request #${candidateStopped.request}: ${candidateStopped.reason}`)
-  if (ignored.size) out.push('', ...[...ignored].map(([reason, found]) => `Ignored ${found.length} values: ${reason}.`))
+  if (unstable?.length) out.push('', 'These also change when the old version is replayed twice, so the new version may not be the cause:', ...unstable.map(u => `- ${u}`))
+  if (ignored.size) out.push('', 'Ignored:', ...[...ignored].sort(([a], [b]) => a.localeCompare(b)).map(([about, times]) => `${about} (${times}x)`))
   if (swapped) out.push('', `Replaced ${swapped} recorded IDs and tokens with the ones created during the replay.`)
   out.push('', `${fidelity.matched} of ${fidelity.total} requests gave the recorded answer when the base version was replayed.`)
   return out.join('\n')
 }
 
-const foundDifferences = (r: Rehearsal) => r.candidateStopped !== null || r.results.some(x => x.differences.length > 0)
-  || r.background.length > 0 || (r.database?.differences.length ?? 0) > 0
 /** An unreliable rehearsal without differences is not a pass: both versions may have failed in the same way. */
-export const exitCode = (r: Rehearsal) => (foundDifferences(r) ? 1 : isReliable(r.fidelity) ? 0 : 2)
+export const exitCode = (r: Rehearsal) => (hasDifferences(r) ? 1 : isReliable(r.fidelity) ? 0 : 2)

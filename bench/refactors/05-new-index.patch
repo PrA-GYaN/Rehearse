@@ -1,0 +1,20 @@
+diff --git a/migrations/002-change.sql b/migrations/002-change.sql
+new file mode 100644
+index 0000000..690951f
+--- /dev/null
++++ b/migrations/002-change.sql
+@@ -0,0 +1 @@
++create index orders_by_account on orders (account_id, id desc);
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..5d3b37f 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -51,7 +51,7 @@ export function addOrderRoutes(app: Express, db: pg.Pool) {
+     if (!account) return void res.status(401).json({ error: 'not logged in' })
+     const { rows } = await db.query(
+       `select count(*)::int as orders, coalesce(sum(o.total_cents), 0)::int as spent_cents, max(o.created_at) as last_order_at
+-       from orders o where o.account_id = $1 and o.cancelled_at is null`, [account.id])
++       from (select * from orders where account_id = $1) o where o.cancelled_at is null`, [account.id])
+     res.json(rows[0])
+   })
+ }

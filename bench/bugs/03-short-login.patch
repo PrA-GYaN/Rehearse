@@ -1,0 +1,13 @@
+diff --git a/src/accounts.ts b/src/accounts.ts
+index 7c7bf8e..1220b7d 100644
+--- a/src/accounts.ts
++++ b/src/accounts.ts
+@@ -5,7 +5,7 @@ import type pg from 'pg'
+ 
+ export interface Account { id: string; email: string; name: string; phone: string | null }
+ 
+-const DAY_MS = 24 * 60 * 60 * 1000
++const DAY_MS = 24 * 60 * 60
+ const derive = promisify<string, string, number, Buffer>(scrypt)
+ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+ 

@@ -1,0 +1,13 @@
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..868f9bc 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -17,7 +17,7 @@ export function addOrderRoutes(app: Express, db: pg.Pool) {
+     if (!account) return void res.status(401).json({ error: 'not logged in' })
+     const { rows } = await db.query(
+       `select o.*, r.amount_cents as refunded_cents from orders o left join refunds r on r.order_id = o.id
+-       where o.account_id = $1 order by o.id desc`, [account.id])
++       where o.account_id = $1 order by o.id`, [account.id])
+     res.json(rows)
+   })
+ 

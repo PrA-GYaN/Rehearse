@@ -1,0 +1,8 @@
+diff --git a/migrations/002-change.sql b/migrations/002-change.sql
+new file mode 100644
+index 0000000..79d806b
+--- /dev/null
++++ b/migrations/002-change.sql
+@@ -0,0 +1,2 @@
++-- Whole five cents only.
++update products set price_cents = round(price_cents / 5.0) * 5;

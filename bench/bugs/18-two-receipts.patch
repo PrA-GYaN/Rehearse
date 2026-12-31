@@ -1,0 +1,12 @@
+diff --git a/src/app.ts b/src/app.ts
+index 566d887..da591df 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -85,6 +85,7 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
+       if (chargeId) await client.query('insert into payments(order_id, charge_id, amount_cents) values ($1, $2, $3)', [id, chargeId, total_cents])
+       await client.query('commit')
+       if (account && boss) await queueReceipt(boss, id)
++      if (account && boss) await queueReceipt(boss, id)
+       res.status(201).json(order.rows[0])
+     } catch (error) {
+       await client.query('rollback')

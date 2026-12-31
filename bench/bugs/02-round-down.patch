@@ -1,0 +1,11 @@
+diff --git a/src/pricing.ts b/src/pricing.ts
+index 254b93d..7ba6958 100644
+--- a/src/pricing.ts
++++ b/src/pricing.ts
+@@ -4,5 +4,5 @@ export const DISCOUNTS: Record<string, number> = { SAVE10: 10, SAVE15: 15 }
+ 
+ /** Each item is discounted and rounded to a whole cent, then added up. */
+ export function total(lines: Line[], percentOff: number): number {
+-  return lines.reduce((sum, l) => sum + Math.round((l.price_cents * (100 - percentOff)) / 100) * l.quantity, 0)
++  return lines.reduce((sum, l) => sum + Math.floor((l.price_cents * (100 - percentOff)) / 100) * l.quantity, 0)
+ }

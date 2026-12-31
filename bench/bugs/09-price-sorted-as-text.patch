@@ -1,0 +1,13 @@
+diff --git a/src/app.ts b/src/app.ts
+index 566d887..f3ec9e9 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -24,7 +24,7 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
+   app.get('/products', async (req, res) => {
+     const page = Number(req.query.page)
+     if (page) {
+-      const order = req.query.sort === 'price' ? 'price_cents, id' : 'id'
++      const order = req.query.sort === 'price' ? 'price_cents::text, id' : 'id'
+       const { rows } = await db.query(`select id, name, price_cents from products order by ${order} limit $1 offset $2`, [PAGE_SIZE, (page - 1) * PAGE_SIZE])
+       const { total } = (await db.query('select count(*)::int as total from products')).rows[0]
+       return void res.json({ page, items: rows, has_more: (page - 1) * PAGE_SIZE + rows.length < total })

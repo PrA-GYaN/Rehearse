@@ -32,9 +32,9 @@ describe('recording', () => {
   it('links every query to its request and to a line of the app', () => {
     const { exchanges } = loadRecording(recording())
     expect(exchanges).toHaveLength(50)
-    expect(exchanges.map(e => e.queries.length)).toEqual(Array(10).fill([1, 1, 2, 2, 5]).flat())
+    expect(exchanges.map(e => e.queries.length)).toEqual(Array(10).fill([1, 1, 2, 2, 6]).flat())
     expect(exchanges.flatMap(e => e.queries).every(q => /^src\/app\.ts:\d+$/.test(q.location ?? ''))).toBe(true)
-    expect(exchanges[4]?.queries.map(q => q.sql.trim().split(' ')[0])).toEqual(['begin', 'select', 'insert', 'delete', 'commit'])
+    expect(exchanges[4]?.queries.map(q => q.sql.trim().split(' ')[0])).toEqual(['begin', 'select', 'insert', 'insert', 'delete', 'commit'])
   })
 })
 
@@ -77,7 +77,7 @@ describe.concurrent('rehearsal', () => {
     const lines = readFileSync(file, 'utf8').split('\n')
     writeFileSync(file, lines.toSpliced(20, 1).join('\n'))
     const { code, output } = await shop.run('--recording', 'cut', '--base', 'main', '--candidate', 'main')
-    expect(output).toMatch(/expected \d+ events but found/)
+    expect(output).toContain('the recording is damaged or was changed')
     expect(code).toBe(2)
   })
 })
