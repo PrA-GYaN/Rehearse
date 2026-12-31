@@ -17,7 +17,7 @@ export * from './app.ts'
 export * from './cause.ts'
 export * from './compare.ts'
 export * from './database.ts'
-export type { RequestDetails, SideDetails } from './details.ts'
+export type { RequestDetails, SideDetails, StepDetails, StepSide } from './details.ts'
 export { removeAll } from './docker.ts'
 export * from './ids.ts'
 export { newRecordingKey } from './key.ts'
@@ -151,7 +151,7 @@ function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, 
   }))
   const findings = group({ results: r.results, database: r.database?.differences ?? [], background: r.background, causes, knockOns, fieldOf })
   const shown = new Set([...changed, ...findings.flatMap(f => [f.cause.at?.request, f.cause.after?.request])])
-  return { findings, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, secrets)])) }
+  return { findings, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, causes.stepsOf(a.request), secrets)])) }
 }
 
 function applyRules(r: Compared, rules: Rules): Compared {

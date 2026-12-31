@@ -116,6 +116,16 @@ export class Causes {
     return { kind: 'different-data', key: `different-data ${names}`, at, after: null, text: `The same query at ${line(at)} found other rows in ${names}. No earlier request wrote anything else there, so what changed them is not known.` }
   }
 
+  /** The lined-up steps of a request, and which of them is the first that explains the difference, or -1. */
+  stepsOf(request: number): { pairs: Pair[]; different: boolean[]; first: number } | null {
+    const t = this.#timelines.get(request)
+    return t ? { pairs: t.pairs, different: t.verdicts.map(Boolean), first: this.#first(t) } : null
+  }
+  #first({ verdicts }: Timeline) {
+    const certain = verdicts.findIndex(v => v?.certain)
+    return certain === -1 ? verdicts.findIndex(v => v?.kind === 'missing-or-extra') : certain
+  }
+
   /** Why the steps of this request, or its response, are different. */
   of(request: number): Cause {
     const known = this.#known.get(request)
@@ -134,7 +144,7 @@ export class Causes {
       const at: Place = { request, what: `job ${name}`, base, candidate }
       return { kind: 'missing-or-extra', key: `job ${name} ${missing}`, at, after: null, text: `The job ${name}, queued at ${line(at)}, ran ${missing ? 'less' : 'more'} often in the new version.` }
     }
-    const index = certain === -1 ? t.verdicts.findIndex(v => v?.kind === 'missing-or-extra') : certain
+    const index = this.#first(t)
     const verdict = t.verdicts[index]
     const lastBefore = t.pairs.slice(0, index === -1 ? undefined : index).findLast((p, i) => !t.verdicts[i] && (index !== -1 || !(p.base?.job ?? p.candidate?.job)))
     const after = lastBefore ? placeOf(request, lastBefore) : null

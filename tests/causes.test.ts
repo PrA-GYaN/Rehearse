@@ -43,7 +43,7 @@ describe.concurrent('causes', () => {
     expect(findings[0]?.changes.map(c => c.route)).toEqual(expect.arrayContaining(['POST /carts/*/checkout', 'GET /orders/*', 'database']))
     expect(requests.every(r => r.findingId === findings[0]?.id)).toBe(true)
     expect(output).toMatch(/^Finding 1: same data, different result \(\d+ requests\)$/m)
-    expect(example?.details?.base.queries.length).toBeGreaterThan(0)
+    expect(example?.details?.steps.filter(s => s.first)).toHaveLength(1)
     expect(JSON.stringify(example)).not.toContain('made-up-password')
     expect(code).toBe(1)
   })

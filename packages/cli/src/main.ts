@@ -7,12 +7,14 @@ import { App, type Config, checkConfig, loadRecording, newRecordingKey, rehearse
 import { FORMAT_VERSION, type RecordingMeta, recordingFiles } from '@rehearse/protocol'
 import { Results } from '@rehearse/results'
 import { currentCommit, repoRoot, resolveVersion } from './git.ts'
+import { openReport } from './open.ts'
 import { exitCode, formatReport } from './report.ts'
 
 const USAGE = `Usage:
   rehearse record --name <name> [--db <url>] -- <command that starts your app>
   rehearse run --recording <name> --base <branch or ./folder> --candidate <branch or ./folder>
                [--migrate <command that updates the database>]
+  rehearse open [<rehearsal number>] [--port <number>] [--no-browser]
 
 The database defaults to DATABASE_URL.
 Exit codes: 0 no differences, 1 differences found, 2 the rehearsal itself failed, or can't be trusted.`
@@ -88,7 +90,7 @@ async function run(args: string[]): Promise<number> {
     try {
       const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd }, { root, migrate: values.migrate, config })
       results.finish(id, result)
-      console.log(`${formatReport(result)}\n\nSaved as rehearsal ${id}.`)
+      console.log(`${formatReport(result)}\n\nSaved as rehearsal ${id}. To see it in your browser: rehearse open ${id}`)
       return exitCode(result)
     } catch (error) {
       results.fail(id, (error as Error).message)
@@ -100,10 +102,20 @@ async function run(args: string[]): Promise<number> {
   } finally { base.cleanup() }
 }
 
+async function open(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, allowNegative: true, options: { port: { type: 'string', default: '0' }, browser: { type: 'boolean', default: true } } })
+  const [id, port] = [positionals[0] === undefined ? null : Number(positionals[0]), Number(values.port)]
+  if (positionals.length > 1 || (id !== null && !(Number.isSafeInteger(id) && id > 0))) throw new UsageError('open takes the number of one rehearsal')
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError('--port must be a number up to 65535')
+  await openReport(path.join(repoRoot(process.cwd()), '.rehearse', 'results.db'), id, { port, browser: values.browser })
+  return 0
+}
+
 const [name, ...args] = process.argv.slice(2)
 try {
   if (name === 'record') process.exitCode = await record(args)
   else if (name === 'run') process.exitCode = await run(args)
+  else if (name === 'open') process.exitCode = await open(args)
   else throw new UsageError(name ? `unknown command: ${name}` : 'missing command')
 } catch (error) {
   console.error(`Rehearsal failed: ${(error as Error).message}`)

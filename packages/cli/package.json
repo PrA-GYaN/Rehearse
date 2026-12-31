@@ -1,1 +1,1 @@
-{"name":"@rehearse/cli","version":"0.0.0","private":true,"type":"module","bin":{"rehearse":"./src/main.ts"},"dependencies":{"@rehearse/engine":"workspace:*","@rehearse/protocol":"workspace:*","@rehearse/results":"workspace:*"}}
+{"name": "@rehearse/cli", "version": "0.0.0", "private": true, "type": "module", "bin": {"rehearse": "./src/main.ts"}, "dependencies": {"@rehearse/engine": "workspace:*", "@rehearse/protocol": "workspace:*", "@rehearse/results": "workspace:*", "@rehearse/api": "workspace:*"}}
