@@ -1,1 +1,1 @@
-{"name":"@rehearse/api","version":"0.0.0","private":true,"type":"module","exports":"./src/index.ts","dependencies":{"@rehearse/results":"workspace:*","fastify":"^5.12.10","zod":"^4.6.7"}}
+{"name": "@rehearse/api", "version": "0.0.0", "private": true, "type": "module", "exports": "./src/index.ts", "dependencies": {"@rehearse/results": "workspace:*", "fastify": "^5.12.10", "zod": "^4.6.7", "@fastify/static": "^11.0.0"}}

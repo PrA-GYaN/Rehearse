@@ -5,7 +5,7 @@ import { Results } from '@rehearse/results'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { createApi } from './index.ts'
 
-const side = { status: 200, headers: {}, body: { a: 1 }, durationMs: 1, queries: [], calls: [] }
+const side = { status: 200, headers: {}, body: { a: 1 }, durationMs: 1 }
 const cause = (key: string) => ({ kind: 'different-query' as const, key, at: { request: 1, what: `select ${key}`, base: 'a.ts:1', candidate: 'a.ts:2' }, after: null, text: `about ${key}` })
 const changed = (p: string) => ({ path: p, kind: 'changed' as const, base: null, candidate: 2 })
 const rehearsal: Parameters<Results['finish']>[1] = {
@@ -16,14 +16,14 @@ const rehearsal: Parameters<Results['finish']>[1] = {
     { cause: cause('one'), requests: [1, 2], knockOn: [], example: 1, changes: [{ route: 'GET /orders/*', field: '$.a', kind: 'changed', count: 2 }] },
     { cause: { ...cause('two'), kind: 'unknown' }, requests: [], knockOn: [3], example: null, changes: [] },
   ],
-  details: new Map([[1, { requestBody: null, base: side, candidate: { ...side, body: { a: 2 } } }]]),
+  details: new Map([[1, { requestBody: null, base: side, candidate: { ...side, body: { a: 2 } }, steps: [] }]]),
 }
 
 const dir = mkdtempSync(path.join(tmpdir(), 'rehearse-api-'))
 const file = path.join(dir, 'sub/results.db')
 let results: Results
 let api: ReturnType<typeof createApi>
-const get = async (url: string, headers = {}) => { const r = await api.inject({ url, headers: { host: 'localhost:4000', ...headers } }); return { status: r.statusCode, body: r.json() } }
+const get = async (url: string, headers = {}) => { const r = await api.inject({ url: `/api${url}`, headers: { host: 'localhost:4000', ...headers } }); return { status: r.statusCode, body: r.json() } }
 beforeAll(() => {
   const writer = new Results(file)
   writer.finish(writer.start({ recording: 'r', base: 'main', candidate: 'b' }), rehearsal)
@@ -69,7 +69,7 @@ it('answers mistakes clearly', async () => {
 })
 it('only answers on this computer, and never changes anything', async () => {
   expect((await get('/rehearsals', { host: 'evil.example' })).status).toBe(403)
-  expect((await api.inject({ method: 'POST', url: '/rehearsals', headers: { host: 'localhost' } })).statusCode).toBe(404)
+  expect((await api.inject({ method: 'POST', url: '/api/rehearsals', headers: { host: 'localhost' } })).statusCode).toBe(404)
   expect(() => results.start({ recording: 'r', base: 'a', candidate: 'b' })).toThrow('readonly')
   expect(statSync(file).mode & 0o777).toBe(0o600)
 })

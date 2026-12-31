@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { type Cause, type Change, DATABASE, type Difference, fieldOf, isReliable, type Rehearsal, type RequestDetails } from '@rehearse/engine'
 
-const VERSION = 1
+const VERSION = 2
 const SCHEMA = `
   create table rehearsals (
     id integer primary key, recording text not null, base text not null, candidate text not null,
@@ -64,7 +64,7 @@ export class Results {
         this.#db.exec(`pragma user_version = ${VERSION}`)
       })
     }
-    if (this.#version() !== VERSION) throw new Error(`the results in ${file} were saved by another version of Rehearse`)
+    if (this.#version() !== VERSION) throw new Error(`the results in ${file} were saved by another version of Rehearse. Delete the file to start again`)
   }
 
   #version = () => Number((this.#db.prepare('pragma user_version').get() as { user_version: number }).user_version)

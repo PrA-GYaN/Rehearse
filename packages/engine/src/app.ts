@@ -26,6 +26,14 @@ export const agentEnv = (eventsFile: string, mode: 'record' | 'replay') => ({
   NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${agentUrl}`.trim(), REHEARSE_EVENTS: eventsFile, REHEARSE_MODE: mode,
 })
 
+/** On a slow disk, Docker may still create a container after the command that asked for it was stopped. */
+async function removeLate(container: string) {
+  for (let i = 0; i < 20; i++) {
+    if (await docker('ps', '-aq', '--filter', `name=^${container}$`).catch(() => '')) return void await docker('rm', '-f', container).catch(() => {})
+    await new Promise(r => setTimeout(r, 500))
+  }
+}
+
 /** The user's app, running with the agent loaded. */
 export class App {
   output = ''
@@ -81,6 +89,7 @@ export class App {
   }
 
   async stop() {
+    const starting = this.running && !this.port
     if (this.running) this.#child.kill('SIGTERM')
     const timer = setTimeout(() => {
       if (this.#container) void docker('rm', '-f', this.#container).catch(() => {})
@@ -88,6 +97,7 @@ export class App {
     }, 40_000) // the agent first lets running requests and jobs finish
     await this.exited
     clearTimeout(timer)
+    if (starting && this.#container) await removeLate(this.#container)
   }
 }
 

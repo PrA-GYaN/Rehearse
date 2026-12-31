@@ -20,7 +20,9 @@ Needs Node.js 24 or later, pnpm, Docker and Git.
 
 ```sh
 pnpm install
+pnpm build       # the report pages
 pnpm test        # unit tests
+pnpm exec playwright install chromium   # once, for the tests of the report
 pnpm test:e2e    # records the demo shop, then replays it against several branches
 pnpm bench       # speed and overhead, about two minutes
 pnpm bench:trust # false alarms and planted bugs, about 200 requests
@@ -32,6 +34,7 @@ On your own app, from its folder. Put `packages/cli/src/main.ts` on your path as
 rehearse record --name checkout --db postgres://localhost/shop -- node server.js
 # use the app, then press Ctrl+C
 rehearse run --recording checkout --base main --candidate my-branch
+rehearse open    # shows the results in your browser
 ```
 
 Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself failed or can't be trusted.
@@ -68,7 +71,11 @@ Rehearse lines up the queries and outgoing calls that both versions made for a r
 
 Differences with the same cause are one finding. Requests that fail only because an earlier one did are listed with that one.
 
-Results are saved in `.rehearse/results.db`, a local file. `apps/api` serves them read-only, and only to your own computer.
+## The report
+
+`rehearse open` shows saved rehearsals in your browser. From the summary you can go to a finding, to its simplest example, and to both versions side by side: every query and call, with the first difference marked, and the two answers. Each page has its own link.
+
+Results are saved in `.rehearse/results.db`, a local file. The report only reads it, and only answers on your own computer.
 
 ## What is ignored
 
