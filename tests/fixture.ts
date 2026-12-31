@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import pg from 'pg'
@@ -15,6 +15,9 @@ const { NODE_PATH: _, ...cleanEnv } = process.env
 /** The demo shop in its own Git repository, with a database that acts as the real one. */
 export async function createShop() {
   const dir = mkdtempSync(path.join(tmpdir(), 'rehearse-shop-'))
+  // Rehearse gets a temporary folder of its own, so a test can check that nothing is left in it.
+  const temp = `${dir}-tmp`
+  mkdirSync(temp)
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' })
   cpSync(shop, dir, { recursive: true, filter: f => !f.includes('node_modules') })
@@ -30,7 +33,7 @@ export async function createShop() {
   await client.end()
 
   return {
-    dir, databaseUrl: db.url,
+    dir, temp, databaseUrl: db.url,
     /** Creates a branch with one change, then goes back to main. */
     branch(name: string, change: (dir: string) => void) {
       git('checkout', '-qb', name)
@@ -42,7 +45,7 @@ export async function createShop() {
     async record(name: string, traffic: (url: string) => Promise<unknown>) {
       const port = await freePort()
       const child: ChildProcess = spawn(process.execPath, [cli, 'record', '--name', name, '--', 'node', 'src/server.ts'], {
-        cwd: dir, env: { ...cleanEnv, DATABASE_URL: db.url, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: dir, env: { ...cleanEnv, TMPDIR: temp, DATABASE_URL: db.url, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
       })
       let output = ''
       const exit = new Promise<number | null>(r => child.once('close', r))
@@ -55,12 +58,12 @@ export async function createShop() {
     },
     run: (...args: string[]) =>
       new Promise<{ code: number; output: string }>(resolve => {
-        execFile(process.execPath, [cli, 'run', ...args], { cwd: dir, env: cleanEnv }, (error, stdout, stderr) =>
+        execFile(process.execPath, [cli, 'run', ...args], { cwd: dir, env: { ...cleanEnv, TMPDIR: temp } }, (error, stdout, stderr) =>
           resolve({ code: error ? Number(error.code) : 0, output: stdout + stderr }))
       }),
     async destroy() {
       await db.stop()
-      rmSync(dir, { recursive: true, force: true })
+      for (const d of [dir, temp]) rmSync(d, { recursive: true, force: true })
     },
   }
 }
