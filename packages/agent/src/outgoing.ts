@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { urlToHttpOptions } from 'node:url'
 import { type AgentEvent, encodeBody, REQUEST_HEADER, TARGET_HEADER } from '@rehearse/protocol'
 
-export interface Caller { request: number | null; position: number; location: string | null }
+export interface Caller { request: number | null; position: number; location: string | null; job?: string }
 interface Options {
   /** The stub's socket, or null while recording. */
   stub: string | null

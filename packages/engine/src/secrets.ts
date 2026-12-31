@@ -54,17 +54,24 @@ export class Secrets {
     body(request.headers, response.requestBody); body(response.headers, response.body)
     for (const q of queries) {
       this.learn(q.rows)
-      const columns = /insert\s+into\s+[\w."]+\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)/i.exec(q.sql)
-      if (columns) {
-        const values = (columns[2] as string).split(',')
-        ;(columns[1] as string).split(',').forEach((name, i) => {
-          const at = /^\s*\$(\d+)/.exec(values[i] ?? '')
-          if (at && this.isSecret(name.replace(/["\s]/g, ''))) this.add(q.params[Number(at[1]) - 1])
-        })
-      }
-      for (const [, name, at] of q.sql.matchAll(/(\w+)"?\s*=\s*\$(\d+)/g)) if (this.isSecret(name as string)) this.add(q.params[Number(at) - 1])
+      for (const i of this.params(q.sql)) this.add(q.params[i])
     }
     for (const c of outgoing) { headers(c.headers); headers(c.responseHeaders); query(c.url); body(c.headers, c.body); body(c.responseHeaders, c.responseBody) }
+  }
+
+  /** Positions of the parameters that go into, or are compared with, a secret column. */
+  params(sql: string): Set<number> {
+    const out = new Set<number>()
+    const columns = /insert\s+into\s+[\w."]+\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)/i.exec(sql)
+    if (columns) {
+      const values = (columns[2] as string).split(',')
+      ;(columns[1] as string).split(',').forEach((name, i) => {
+        const at = /^\s*\$(\d+)/.exec(values[i] ?? '')
+        if (at && this.isSecret(name.replace(/["\s]/g, ''))) out.add(Number(at[1]) - 1)
+      })
+    }
+    for (const [, name, at] of sql.matchAll(/(\w+)"?\s*=\s*\$(\d+)/g)) if (this.isSecret(name as string)) out.add(Number(at) - 1)
+    return out
   }
 
   text(text: string): string {

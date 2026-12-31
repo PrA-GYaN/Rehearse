@@ -23,3 +23,4 @@ describe.each([['bugs', BUGS, 20], ['refactors', REFACTORS, 5]] as const)('%s', 
   })
 })
 it('sets 8 bugs aside', () => expect(BUGS.filter(b => b.heldOut)).toHaveLength(8))
+it('knows the right cause of every bug', () => expect(BUGS.filter(b => !b.cause)).toEqual([]))

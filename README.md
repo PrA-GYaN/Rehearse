@@ -7,6 +7,9 @@ See what a code change will break before you merge it. Rehearse records real req
 ```
 50 of 50 requests replayed. 47 matched, 3 changed.
 
+Finding 1: same data, different result (3 requests)
+Both versions had the same data, but saved other values at src/app.ts:83. The change is in the code before it, after src/app.ts:78.
+
 #30 POST /carts/6/checkout
   $.total_cents: 5123 -> 5121
 ```
@@ -51,6 +54,22 @@ Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself 
 
 If your change has a migration, add `--migrate "<command>"`. New tables and columns are listed separately, not counted as differences.
 
+## How a cause is found
+
+Rehearse lines up the queries and outgoing calls that both versions made for a request, and looks for the first one that is not the same:
+
+| Finding | Meaning |
+|---|---|
+| **Different data** | The same query found other rows. If an earlier request wrote them, that request is the cause. If none did and there was a migration, the migration is |
+| **Different query** | The query was changed, or asks for something else |
+| **Missing or extra step** | One version made a write, call or job that the other did not |
+| **Same data, different result** | Everything before was the same, so the change is in the code in between |
+| **Unknown** | The recorded steps don't explain it |
+
+Differences with the same cause are one finding. Requests that fail only because an earlier one did are listed with that one.
+
+Results are saved in `.rehearse/results.db`, a local file. `apps/api` serves them read-only, and only to your own computer.
+
 ## What is ignored
 
 A tool that ignores too much finds nothing, so every report lists each ignored field, the reason and how often it happened.
@@ -75,7 +94,7 @@ A login can't be replayed without its password, so recordings hold secrets. They
 
 ## How it is tested
 
-`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug.
+`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug, and that the first finding shows the right cause, which was written down before Rehearse could look for causes.
 
 ## Current limits
 

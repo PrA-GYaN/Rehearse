@@ -14,7 +14,7 @@ import { Jobs } from './jobs.ts'
 import { patchOutgoing } from './outgoing.ts'
 import { installClock, installRandomness, Randomness, replayKey, setClock } from './replay.ts'
 
-interface Context { request: number | null; positions: { next: number }; location: string | null; random?: Randomness }
+interface Context { request: number | null; positions: { next: number }; location: string | null; random?: Randomness; job?: string }
 
 /** Requests that have not finished yet. */
 let active = 0
@@ -48,13 +48,13 @@ function install(file: string) {
     write: writer.write,
     caller: () => {
       const ctx = als.getStore()
-      return { request: ctx?.request ?? null, position: ctx ? ctx.positions.next++ : 0, location: callSite() }
+      return { request: ctx?.request ?? null, position: ctx ? ctx.positions.next++ : 0, location: callSite(), ...(ctx?.job ? { job: ctx.job } : {}) }
     },
     started: () => (als.getStore() ? startWork() : () => {}),
   })
-  jobs.install({ firstAttemptOnly: replaying }, () => als.getStore(), async ({ name, origin, run }) => {
+  jobs.install({ firstAttemptOnly: replaying }, () => als.getStore(), callSite, async ({ name, origin, location, run }) => {
     const request = origin?.request ?? null
-    const context: Context = { request, positions: origin?.positions ?? { next: 0 }, location: null }
+    const context: Context = { request, positions: origin?.positions ?? { next: 0 }, location: null, job: name }
     if (key) context.random = new Randomness(`${request}:job:${name}`)
     const started = performance.now()
     let failed = true
@@ -63,7 +63,7 @@ function install(file: string) {
       failed = false
       return result
     } finally {
-      writer.write({ type: 'job', request, name, failed, durationMs: performance.now() - started })
+      writer.write({ type: 'job', request, name, failed, durationMs: performance.now() - started, location })
     }
   })
 }
@@ -287,7 +287,7 @@ function patchPg(als: AsyncLocalStorage<Context>, writer: Writer) {
         rows: rows.slice(0, MAX_ROWS), rowCount: result ? results.reduce((n, r) => n + (r?.rowCount ?? 0), 0) : null,
         rowsHash: result ? createHash('sha256').update(JSON.stringify(rows)).digest('hex') : null,
         error: error ? String(error.code ?? error.message) : null,
-        durationMs: performance.now() - started, location,
+        durationMs: performance.now() - started, location, ...(ctx?.job ? { job: ctx.job } : {}),
       })
     }
     const finished = ctx ? startWork() : () => {}
