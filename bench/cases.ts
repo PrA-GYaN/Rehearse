@@ -10,6 +10,15 @@ export interface Case {
   heldOut?: true
   /** True when the recorded traffic uses the changed behaviour. Otherwise a missed bug would say nothing about the tool. */
   reached: (recording: Exchange[]) => boolean
+  /** The right answer to "why did this change?". Written before Rehearse could look for causes. */
+  cause?: ExpectedCause
+}
+export interface ExpectedCause {
+  kind: 'different-data' | 'different-query' | 'missing-or-extra' | 'different-result'
+  /** Must be in the query, call or job that is shown, or be `migration`. */
+  shows: RegExp
+  /** The file that must be shown, in the old or the new version. */
+  file?: string
 }
 
 const json = (text: string): any => { try { return JSON.parse(text) } catch { return null } }
@@ -42,29 +51,29 @@ const boughtBefore = (all: Exchange[], at: Exchange, test: (order: any) => boole
 }
 
 export const BUGS: Case[] = [
-  { name: 'Total rounded once, not per item', file: '01-rounding', reached: otherTotal((lines, keep) => Math.round((lines.reduce((s, l) => s + l.price_cents * l.quantity, 0) * keep) / 100)) },
-  { name: 'Discount rounded down', file: '02-round-down', heldOut: true, reached: otherTotal((lines, keep) => lines.reduce((s, l) => s + Math.floor((l.price_cents * keep) / 100) * l.quantity, 0)) },
-  { name: 'Login cookie ends after 86 seconds', file: '03-short-login', reached: any(to('POST', /^\/login$/)) },
-  { name: 'Delivery date one month early', file: '04-month-off-by-one', heldOut: true, reached: any(order) },
-  { name: 'Phone number can no longer be removed', file: '05-phone-never-cleared', reached: any(e => to('PATCH', /^\/me$/)(e) && sent(e).phone === null) },
-  { name: 'Nothing spent is null, not 0', file: '06-null-total', heldOut: true, reached: any(e => summary(e) && got(e).orders === 0) },
-  { name: 'Anyone can read any order', file: '07-any-order-readable', reached: any(to('GET', /^\/orders\/\d+$/, 404)) },
+  { name: 'Total rounded once, not per item', file: '01-rounding', cause: { kind: 'different-result', shows: /insert into orders/, file: 'src/app.ts' }, reached: otherTotal((lines, keep) => Math.round((lines.reduce((s, l) => s + l.price_cents * l.quantity, 0) * keep) / 100)) },
+  { name: 'Discount rounded down', file: '02-round-down', heldOut: true, cause: { kind: 'different-result', shows: /insert into orders/, file: 'src/app.ts' }, reached: otherTotal((lines, keep) => lines.reduce((s, l) => s + Math.floor((l.price_cents * keep) / 100) * l.quantity, 0)) },
+  { name: 'Login cookie ends after 86 seconds', file: '03-short-login', cause: { kind: 'different-result', shows: /insert into sessions/, file: 'src/accounts.ts' }, reached: any(to('POST', /^\/login$/)) },
+  { name: 'Delivery date one month early', file: '04-month-off-by-one', heldOut: true, cause: { kind: 'different-result', shows: /from order_items/, file: 'src/orders.ts' }, reached: any(order) },
+  { name: 'Phone number can no longer be removed', file: '05-phone-never-cleared', cause: { kind: 'different-query', shows: /update accounts/, file: 'src/accounts.ts' }, reached: any(e => to('PATCH', /^\/me$/)(e) && sent(e).phone === null) },
+  { name: 'Nothing spent is null, not 0', file: '06-null-total', heldOut: true, cause: { kind: 'different-query', shows: /as spent_cents/, file: 'src/orders.ts' }, reached: any(e => summary(e) && got(e).orders === 0) },
+  { name: 'Anyone can read any order', file: '07-any-order-readable', cause: { kind: 'different-query', shows: /select \* from orders where id/, file: 'src/orders.ts' }, reached: any(to('GET', /^\/orders\/\d+$/, 404)) },
   {
-    name: 'Anyone can cancel any order', file: '08-any-order-cancellable', heldOut: true,
+    name: 'Anyone can cancel any order', file: '08-any-order-cancellable', cause: { kind: 'different-query', shows: /update orders set cancelled_at/, file: 'src/orders.ts' }, heldOut: true,
     reached: all => all.some((e, i) => to('POST', /^\/orders\/\d+\/cancel$/, 404)(e) && !all.slice(0, i).some(c => cancel(c) && orderId(c) === orderId(e))),
   },
-  { name: 'Prices sorted as text', file: '09-price-sorted-as-text', reached: any(e => page(e) && e.request.url.includes('sort=price')) },
-  { name: 'Oldest orders first', file: '10-oldest-orders-first', heldOut: true, reached: any(e => orders(e) && got(e).length > 1) },
-  { name: 'Paging skips the first items', file: '11-page-skips-items', reached: any(page) },
-  { name: 'A page after the last one', file: '12-page-after-the-last', heldOut: true, reached: any(e => page(e) && !got(e).has_more && got(e).items.length > 0) },
-  { name: 'Spending counted once per item', file: '13-total-counted-per-item', reached: all => all.some(e => summary(e) && boughtBefore(all, e, o => o.items.length > 1)) },
-  { name: 'Only refunded orders are listed', file: '14-only-refunded-orders', heldOut: true, reached: any(e => orders(e) && got(e).some((o: any) => o.refunded_cents === null)) },
-  { name: 'Cart not emptied after checkout', file: '15-cart-not-emptied', reached: any(checkout) },
-  { name: 'Session still valid after logout', file: '16-session-not-ended', heldOut: true, reached: any(e => to('POST', /^\/logout$/, 204)(e) && cookie(e) !== '') },
-  { name: 'Customer charged twice', file: '17-charged-twice', reached: any(e => checkout(e) && e.outgoing.some(c => c.url.endsWith('/charges'))) },
-  { name: 'Receipt sent twice', file: '18-two-receipts', reached: any(e => e.jobs.some(j => j.name === 'receipt')) },
-  { name: 'Migration rounds all prices', file: '19-migration-rounds-prices', reached: any(e => to('GET', /^\/products$/)(e) && got(e).some((p: any) => p.price_cents % 5 !== 0)) },
-  { name: 'Migration drops the time of orders', file: '20-migration-drops-the-time', reached: any(checkout) },
+  { name: 'Prices sorted as text', file: '09-price-sorted-as-text', cause: { kind: 'different-query', shows: /from products order by/, file: 'src/app.ts' }, reached: any(e => page(e) && e.request.url.includes('sort=price')) },
+  { name: 'Oldest orders first', file: '10-oldest-orders-first', heldOut: true, cause: { kind: 'different-query', shows: /from orders o left join refunds/, file: 'src/orders.ts' }, reached: any(e => orders(e) && got(e).length > 1) },
+  { name: 'Paging skips the first items', file: '11-page-skips-items', cause: { kind: 'different-query', shows: /from products order by/, file: 'src/app.ts' }, reached: any(page) },
+  { name: 'A page after the last one', file: '12-page-after-the-last', heldOut: true, cause: { kind: 'different-result', shows: /as total from products/, file: 'src/app.ts' }, reached: any(e => page(e) && !got(e).has_more && got(e).items.length > 0) },
+  { name: 'Spending counted once per item', file: '13-total-counted-per-item', cause: { kind: 'different-query', shows: /as spent_cents/, file: 'src/orders.ts' }, reached: all => all.some(e => summary(e) && boughtBefore(all, e, o => o.items.length > 1)) },
+  { name: 'Only refunded orders are listed', file: '14-only-refunded-orders', heldOut: true, cause: { kind: 'different-query', shows: /join refunds/, file: 'src/orders.ts' }, reached: any(e => orders(e) && got(e).some((o: any) => o.refunded_cents === null)) },
+  { name: 'Cart not emptied after checkout', file: '15-cart-not-emptied', cause: { kind: 'missing-or-extra', shows: /delete from cart_items/, file: 'src/app.ts' }, reached: any(checkout) },
+  { name: 'Session still valid after logout', file: '16-session-not-ended', heldOut: true, cause: { kind: 'missing-or-extra', shows: /delete from sessions/, file: 'src/accounts.ts' }, reached: any(e => to('POST', /^\/logout$/, 204)(e) && cookie(e) !== '') },
+  { name: 'Customer charged twice', file: '17-charged-twice', cause: { kind: 'missing-or-extra', shows: /\/charges/, file: 'src/services.ts' }, reached: any(e => checkout(e) && e.outgoing.some(c => c.url.endsWith('/charges'))) },
+  { name: 'Receipt sent twice', file: '18-two-receipts', cause: { kind: 'missing-or-extra', shows: /job receipt/, file: 'src/jobs.ts' }, reached: any(e => e.jobs.some(j => j.name === 'receipt')) },
+  { name: 'Migration rounds all prices', file: '19-migration-rounds-prices', cause: { kind: 'different-data', shows: /migration/ }, reached: any(e => to('GET', /^\/products$/)(e) && got(e).some((p: any) => p.price_cents % 5 !== 0)) },
+  { name: 'Migration drops the time of orders', file: '20-migration-drops-the-time', cause: { kind: 'different-data', shows: /migration/ }, reached: any(checkout) },
 ]
 
 export const REFACTORS: Case[] = [
