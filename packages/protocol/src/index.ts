@@ -59,6 +59,8 @@ export interface QueryEvent {
   durationMs: number
   /** `file:line`, relative to the app's folder. */
   location: string | null
+  /** The background job that made this query. */
+  job?: string
 }
 /** A call from the app to another service, with its answer. */
 export interface OutgoingEvent {
@@ -76,9 +78,10 @@ export interface OutgoingEvent {
   error: string | null
   durationMs: number
   location: string | null
+  job?: string
 }
 /** One attempt at a background job, linked to the request that started it. */
-export interface JobEvent { type: 'job'; request: number | null; name: string; failed: boolean; durationMs: number }
+export interface JobEvent { type: 'job'; request: number | null; name: string; failed: boolean; durationMs: number; /** Where it was queued. */ location?: string | null }
 /** Last event of a clean recording. If it is missing or `events` is wrong, something was lost. */
 export interface EndEvent { type: 'end'; events: number }
 

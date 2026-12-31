@@ -2,17 +2,22 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { type Exchange, FORMAT_VERSION, type OutgoingEvent, readEvents, type RecordingMeta, recordingFiles, toExchanges } from '@rehearse/protocol'
-import { type Comparison, compareCalls, compareJobs, compareResponses, type Difference, newTokens } from './compare.ts'
+import { Causes, type Finding, group, type Place } from './cause.ts'
+import { type Comparison, compareCalls, compareJobs, compareResponses, type Difference, newTokens, type SameValue } from './compare.ts'
 import { compareDatabases, type DatabaseComparison } from './database.ts'
-import { urlPattern } from './ids.ts'
+import { detailsOf, type RequestDetails } from './details.ts'
+import { type IdMap, isOpaque, urlPattern } from './ids.ts'
 import { openRecordingKey } from './key.ts'
+import { findKnockOns } from './knock-on.ts'
 import { type Run, replay, type Side } from './replay.ts'
 import { type Config, DATABASE, fieldOf, Rules, routeOf } from './rules.ts'
 import { Secrets } from './secrets.ts'
 
 export * from './app.ts'
+export * from './cause.ts'
 export * from './compare.ts'
 export * from './database.ts'
+export type { RequestDetails, SideDetails } from './details.ts'
 export { removeAll } from './docker.ts'
 export * from './ids.ts'
 export { newRecordingKey } from './key.ts'
@@ -40,6 +45,10 @@ export interface Rehearsal {
   candidateStopped: Run['stoppedAt']
   /** Fields that changed when base was replayed again, but can't be ignored. Null when a second replay wasn't needed. */
   unstable: string[] | null
+  /** Differences that appear to share one cause, with the most affected requests first. */
+  findings: Finding[]
+  /** Both sides of every request that changed or is named in a cause. */
+  details: Map<number, RequestDetails>
 }
 
 export interface Recording { meta: RecordingMeta; exchanges: Exchange[]; background: OutgoingEvent[]; snapshot: string; key: Buffer }
@@ -98,7 +107,8 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
     if (b.status !== 'fulfilled') throw new Error(`candidate failed: ${b.reason?.message}`, { cause: b.reason })
     const rules = new Rules(config)
     const result = await compareRuns(exchanges, a.value, b.value, rules, secrets)
-    if (!hasDifferences(result) && !result.fidelity.mismatches.length) return hide(result, secrets)
+    const finish = (r: Compared) => hide({ ...r, ...explain(exchanges, a.value, b.value, r, secrets, Boolean(options.migrate)) }, secrets)
+    if (!hasDifferences(result) && !result.fidelity.mismatches.length) return finish(result)
 
     // Replay base again. What changes without a change in the code is noise.
     const again = await start({ name: `${base.name}-again`, cwd: base.cwd })
@@ -108,7 +118,7 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
       ...repeat.results.flatMap(r => rules.learnNoise(r.route, r.differences).map(d => `${r.route} ${fieldOf(d.path)}`)),
       ...rules.learnNoise(DATABASE, repeat.database?.differences ?? []).map(d => `${DATABASE} ${fieldOf(d.path)}`),
     ]
-    return hide({ ...applyRules(result, rules), unstable: [...new Set(unstable)] }, secrets)
+    return finish({ ...applyRules(result, rules), unstable: [...new Set(unstable)] })
   } catch (error) {
     throw new Error(secrets.text((error as Error).message)) // without the cause, which could show a secret
   } finally {
@@ -117,10 +127,34 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
   }
 }
 
-export const hasDifferences = (r: Rehearsal) => r.candidateStopped !== null || r.results.some(x => x.differences.length > 0)
+type Compared = Omit<Rehearsal, 'findings' | 'details'>
+export const hasDifferences = (r: Compared) => r.candidateStopped !== null || r.results.some(x => x.differences.length > 0)
   || r.background.length > 0 || (r.database?.differences.length ?? 0) > 0
 
-function applyRules(r: Rehearsal, rules: Rules): Rehearsal {
+/** Random values that were never paired are no reason to say that a step is different. */
+const sameStep = (base: IdMap, candidate: IdMap): SameValue => {
+  const same = newTokens(base, candidate)
+  return (a, b, field) => same(a, b, field) ?? (isOpaque(a) && isOpaque(b) && base.recordedToken(a) === undefined && candidate.recordedToken(b) === undefined ? 'random values' : null)
+}
+
+function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, secrets: Secrets, migrated: boolean): Pick<Rehearsal, 'findings' | 'details'> {
+  if (!hasDifferences(r)) return { findings: [], details: new Map() }
+  const answered = exchanges.flatMap(({ request: { request } }) => {
+    const [x, y] = [base.exchanges.get(request), candidate.exchanges.get(request)]
+    return x && y ? [{ request, base: x, candidate: y }] : []
+  })
+  const causes = new Causes(answered, sameStep(base.ids, candidate.ids), migrated)
+  const changed = new Set(r.results.filter(x => x.differences.length).map(x => x.request))
+  const knockOns = findKnockOns(exchanges.map(recorded => {
+    const { request } = recorded.request
+    return { recorded, status: candidate.exchanges.get(request)?.response.status ?? null, baseStatus: base.exchanges.get(request)?.response.status ?? 0, changed: changed.has(request) }
+  }))
+  const findings = group({ results: r.results, database: r.database?.differences ?? [], background: r.background, causes, knockOns, fieldOf })
+  const shown = new Set([...changed, ...findings.flatMap(f => [f.cause.at?.request, f.cause.after?.request])])
+  return { findings, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, secrets)])) }
+}
+
+function applyRules(r: Compared, rules: Rules): Compared {
   const mismatches = r.fidelity.mismatches.map(m => rules.apply(routeOf(m.method, m.url), m)).filter(m => m.differences.length)
   return {
     ...r, results: r.results.map(x => rules.apply(x.route, x)), database: r.database && rules.apply(DATABASE, r.database),
@@ -134,15 +168,17 @@ function hide(r: Rehearsal, secrets: Secrets): Rehearsal {
     ...c, differences: c.differences.map(d => secrets.difference(d)), ignored: c.ignored.map(i => ({ ...i, path: secrets.text(i.path) })),
   })
   const about = <T extends Comparison & { url: string }>(c: T): T => ({ ...clean(c), url: secrets.text(c.url) })
+  const place = (p: Place | null) => p && { ...p, what: secrets.text(p.what) }
   return {
-    ...r, results: r.results.map(x => ({ ...about(x), route: secrets.text(x.route) })), fidelity: { ...r.fidelity, mismatches: r.fidelity.mismatches.map(about) },
+    ...r, findings: r.findings.map(f => ({ ...f, cause: { ...f.cause, at: place(f.cause.at), after: place(f.cause.after) }, changes: f.changes.map(c => ({ ...c, route: secrets.text(c.route), field: secrets.text(c.field) })) })),
+    results: r.results.map(x => ({ ...about(x), route: secrets.text(x.route) })), fidelity: { ...r.fidelity, mismatches: r.fidelity.mismatches.map(about) },
     database: r.database && clean(r.database), background: r.background.map(d => secrets.difference(d)),
     candidateStopped: r.candidateStopped && { ...r.candidateStopped, reason: secrets.text(r.candidateStopped.reason) },
     unstable: r.unstable?.map(u => secrets.text(u)) ?? null,
   }
 }
 
-async function compareRuns(exchanges: Exchange[], base: Run, candidate: Run, rules: Rules, secrets: Secrets): Promise<Rehearsal> {
+async function compareRuns(exchanges: Exchange[], base: Run, candidate: Run, rules: Rules, secrets: Secrets): Promise<Compared> {
   if (base.stoppedAt) throw new Error(`base stopped at request ${base.stoppedAt.request}: ${base.stoppedAt.reason}`)
   const results: RequestResult[] = []
   const fidelity: Fidelity = { matched: 0, total: exchanges.length, mismatches: [] }

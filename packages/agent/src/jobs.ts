@@ -2,10 +2,11 @@
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-export interface JobRun<C> { name: string; origin: C | null; run: () => unknown }
+export interface JobRun<C> { name: string; origin: C | null; /** Where the job was queued. */ location: string | null; run: () => unknown }
 
 export class Jobs<C> {
   readonly #origins = new Map<string, C>()
+  readonly #locations = new Map<string, string | null>()
   /** Jobs that a request is waiting for: ID and queue name. */
   readonly #waiting = new Map<string, string>()
   readonly #early = new Set<string>()
@@ -23,7 +24,7 @@ export class Jobs<C> {
   }
 
   /** Retries happen at moments that differ in every replay, so a replay runs only the first attempt. */
-  install({ firstAttemptOnly }: { firstAttemptOnly: boolean }, current: () => C | undefined, execute: (job: JobRun<C>) => unknown) {
+  install({ firstAttemptOnly }: { firstAttemptOnly: boolean }, current: () => C | undefined, callSite: () => string | null, execute: (job: JobRun<C>) => unknown) {
     let PgBoss: any
     try {
       const module = createRequire(path.join(process.cwd(), 'package.json'))('pg-boss')
@@ -35,10 +36,12 @@ export class Jobs<C> {
     const { send, work } = PgBoss.prototype
     PgBoss.prototype.send = async function (...args: any[]) {
       const origin = current()
+      const location = origin ? callSite() : null // before the first await, while the caller is still known
       const id = await send.apply(this, args)
       const [name, options] = typeof args[0] === 'string' ? [args[0], args[2]] : [args[0]?.name, args[0]?.options]
       if (!id || !origin) return id
       jobs.#origins.set(id, origin)
+      jobs.#locations.set(id, location)
       // Delayed jobs, and jobs for another process, are not part of this request.
       if (!options?.startAfter && jobs.#workers.has(name) && !jobs.#early.delete(id)) jobs.#waiting.set(id, name)
       return id
@@ -53,7 +56,7 @@ export class Jobs<C> {
           for (const id of ids) jobs.#attempted.add(id)
         }
         try {
-          return await execute({ name, origin, run: () => handler(batch, ...more) })
+          return await execute({ name, origin, location: ids.map(id => jobs.#locations.get(id)).find(l => l !== undefined) ?? null, run: () => handler(batch, ...more) })
         } finally {
           for (const id of ids) if (!jobs.#waiting.delete(id) && !origin) jobs.#early.add(id)
         }

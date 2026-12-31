@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [checkout, logins, side-effects, trust]
+        suite: [causes, checkout, logins, side-effects, trust]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

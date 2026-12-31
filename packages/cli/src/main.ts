@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { App, type Config, checkConfig, loadRecording, newRecordingKey, rehearse, removeAll, takeSnapshot } from '@rehearse/engine'
 import { FORMAT_VERSION, type RecordingMeta, recordingFiles } from '@rehearse/protocol'
+import { Results } from '@rehearse/results'
 import { currentCommit, repoRoot, resolveVersion } from './git.ts'
 import { exitCode, formatReport } from './report.ts'
 
@@ -78,14 +79,24 @@ async function run(args: string[]): Promise<number> {
   const config = await loadConfig(root)
   // Without its containers the rehearsal fails, and then cleans up like after any other failure.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, removeAll)
-  const base = resolveVersion(required(values.base, 'base'), root, meta.appDir)
+  const names = { base: required(values.base, 'base'), candidate: required(values.candidate, 'candidate') }
+  const base = resolveVersion(names.base, root, meta.appDir)
   try {
-    const candidate = resolveVersion(required(values.candidate, 'candidate'), root, meta.appDir)
+    const candidate = resolveVersion(names.candidate, root, meta.appDir)
+    const results = new Results(path.join(root, '.rehearse', 'results.db'))
+    const id = results.start({ recording: meta.name, ...names })
     try {
       const result = await rehearse(dir, { name: 'base', cwd: base.cwd }, { name: 'candidate', cwd: candidate.cwd }, { root, migrate: values.migrate, config })
-      console.log(formatReport(result))
+      results.finish(id, result)
+      console.log(`${formatReport(result)}\n\nSaved as rehearsal ${id}.`)
       return exitCode(result)
-    } finally { candidate.cleanup() }
+    } catch (error) {
+      results.fail(id, (error as Error).message)
+      throw error
+    } finally {
+      results.close()
+      candidate.cleanup()
+    }
   } finally { base.cleanup() }
 }
 

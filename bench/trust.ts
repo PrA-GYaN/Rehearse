@@ -8,9 +8,10 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { loadRecording } from '../packages/engine/src/index.ts'
+import { Results } from '../packages/results/src/index.ts'
 import { createShop } from '../tests/fixture.ts'
 import { startOutside } from '../tests/outside.ts'
-import { BUGS, type Case, REFACTORS } from './cases.ts'
+import { BUGS, type Case, type ExpectedCause, REFACTORS } from './cases.ts'
 import { sendShopperTraffic } from './traffic/shoppers.ts'
 
 const { values } = parseArgs({ options: {
@@ -20,8 +21,23 @@ const { values } = parseArgs({ options: {
 const wanted = (c: Case) => (values['held-out'] || !c.heldOut) && (!values.only || values.only.split(',').some(o => c.file.startsWith(o)))
 const bugs = BUGS.filter(wanted), refactors = REFACTORS.filter(wanted)
 
-interface Result { kind: 'unchanged' | 'refactor' | 'bug'; name: string; heldOut: boolean; ok: boolean; exitCode: number; seconds: number; output: string }
+interface Result { kind: 'unchanged' | 'refactor' | 'bug'; name: string; heldOut: boolean; ok: boolean; cause: boolean | null; exitCode: number; seconds: number; output: string }
 const results: Result[] = []
+
+/** The finding that affects the most must show the right cause. One further down does not count. */
+function rightCause(dir: string, branch: string, { kind, shows, file }: ExpectedCause): boolean {
+  const results = new Results(path.join(dir, '.rehearse/results.db'), { readOnly: true })
+  try {
+    const run = results.rehearsals({ limit: 500, offset: 0 }).items.find(r => r.candidate === branch)
+    const cause = run && results.findings(run.id, { limit: 1, offset: 0 }).items[0]?.cause
+    if (cause?.kind !== kind) return false
+    const place = cause.at ?? cause.after
+    if (shows.source === 'migration') return cause.key === 'migration'
+    return shows.test(place?.what ?? '') && (!file || [place?.base, place?.candidate].some(l => l?.startsWith(`${file}:`)))
+  } finally {
+    results.close()
+  }
+}
 
 const outside = await startOutside()
 const shop = await createShop(outside.env)
@@ -48,9 +64,12 @@ try {
       const [kind, name, branch, heldOut] = job
       const started = performance.now()
       const { code, output } = await shop.run('--recording', 'trust', '--base', 'main', '--candidate', branch, '--migrate', 'node src/migrate.ts')
-      const result = { kind, name, heldOut, ok: code === (kind === 'bug' ? 1 : 0), exitCode: code, seconds: (performance.now() - started) / 1000, output }
+      const expected = kind === 'bug' ? bugs.find(b => `bugs-${b.file}` === branch)?.cause : undefined
+      const cause = expected && code === 1 ? rightCause(shop.dir, branch, expected) : null
+      const result = { kind, name, heldOut, ok: code === (kind === 'bug' ? 1 : 0), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
       results.push(result)
-      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${heldOut ? ', set aside' : ''}`)
+      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : cause ? ', right cause' : ', WRONG CAUSE'}${heldOut ? ', set aside' : ''}`)
+      if (cause === false && !heldOut) console.log(output.split('\n\n#')[0]?.trim().replace(/^/gm, '         '))
       if (!result.ok && !heldOut) console.log(output.trim().replace(/^/gm, '         '))
     }
   }))
@@ -60,10 +79,11 @@ try {
 }
 
 const count = (kind: Result['kind']) => { const all = results.filter(r => r.kind === kind); return `${all.filter(r => r.ok).length} of ${all.length}` }
-console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nBugs caught: ${count('bug')}`)
+console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nBugs caught: ${count('bug')}\nBugs with the right cause: ${results.filter(r => r.cause).length} of ${bugs.length}`)
 const file = path.resolve('.rehearse/bench/trust.json')
 mkdirSync(path.dirname(file), { recursive: true })
 writeFileSync(file, JSON.stringify(results.map(r => (r.heldOut ? { ...r, output: 'not kept, so that it is never tuned to' } : r)), null, 2))
 // Up to 2 of the 20 bugs may be missed, but a false alarm never passes.
 const missed = results.filter(r => r.kind === 'bug' && !r.ok).length
-process.exitCode = results.some(r => r.kind !== 'bug' && !r.ok) || missed > 2 || results.some(r => r.exitCode === 2) ? 1 : 0
+const wrongCause = results.filter(r => r.kind === 'bug' && !r.cause).length // up to 6 of the 20
+process.exitCode = wrongCause > 6 || results.some(r => r.kind !== 'bug' && !r.ok) || missed > 2 || results.some(r => r.exitCode === 2) ? 1 : 0

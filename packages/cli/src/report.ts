@@ -1,4 +1,4 @@
-import { DATABASE, type Difference, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
+import { DATABASE, type Difference, type Finding, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
 
 const SHOWN = 10
 const show = (v: unknown) => {
@@ -11,7 +11,25 @@ const line = (d: Difference) =>
   : d.kind === 'missing' ? `${d.path}: missing, was ${show(d.base)}`
   : `${d.path}: new, ${show(d.candidate)}`
 
-export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable }: Rehearsal): string {
+const TITLES: Record<Finding['cause']['kind'], string> = {
+  'different-data': 'different data', 'different-query': 'different query', 'missing-or-extra': 'missing or extra step',
+  'different-result': 'same data, different result', unknown: 'cause unknown',
+}
+const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
+
+function describe({ cause, requests, knockOn, example, changes }: Finding, i: number): string[] {
+  const reach = requests.length || knockOn.length ? plural(requests.length, 'request') : 'final database only'
+  const shown = cause.at ?? cause.after
+  return [
+    '', `Finding ${i + 1}: ${TITLES[cause.kind]} (${reach}${knockOn.length ? `, and ${knockOn.length} that failed because of them` : ''})`, cause.text,
+    ...(shown ? [`${cause.at ? 'Where' : 'Last step before it'}: ${shown.what.length > 160 ? `${shown.what.slice(0, 157)}...` : shown.what}`] : []),
+    ...changes.slice(0, SHOWN).map(c => `- ${c.route} ${c.field}: ${c.kind === 'added' ? 'new' : c.kind} (${c.count}x)`),
+    ...(changes.length > SHOWN ? [`- and ${changes.length - SHOWN} more fields`] : []),
+    ...(example === null ? [] : [`Simplest example: request #${example}`]),
+  ]
+}
+
+export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable, findings }: Rehearsal): string {
   const changed = results.filter(r => r.differences.length)
   const ignored = new Map<string, number>()
   for (const { route, ignored: found } of [...results, { route: DATABASE, ignored: database?.ignored ?? [] }]) {
@@ -29,6 +47,8 @@ export function formatReport({ total, results, candidateStopped, fidelity, datab
     out.push('')
   }
   out.push(`${results.length} of ${total} requests replayed. ${results.length - changed.length} matched, ${changed.length} changed.`)
+  out.push(...findings.slice(0, SHOWN).flatMap(describe))
+  if (findings.length > SHOWN) out.push('', `... and ${findings.length - SHOWN} more findings`)
   for (const r of changed.slice(0, SHOWN)) {
     out.push('', `#${r.request} ${r.method} ${r.url}`, ...r.differences.slice(0, SHOWN).map(d => `  ${line(d)}`))
     if (r.differences.length > SHOWN) out.push(`  ... and ${r.differences.length - SHOWN} more`)

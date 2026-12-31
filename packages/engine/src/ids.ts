@@ -66,6 +66,25 @@ export function parseCookies(headers: Reply['headers']): { name: string; value: 
 export class IdMap {
   readonly #replayed = new Map<string, Map<string, string>>()
   readonly #recorded = new Map<string, Map<string, string>>()
+  /** IDs that `swap` recognised. Only filled for `usedBy`. */
+  #found: string[] | null = null
+
+  /** The IDs and tokens in a recorded response, as `kind value`. */
+  static createdBy(recorded: Exchange): string[] {
+    const ids = new IdMap()
+    ids.learn(recorded, { status: recorded.response.status, headers: recorded.response.headers, body: decodeBody(recorded.response.body) })
+    return [...ids.#replayed].flatMap(([kind, values]) => [...values.keys()].map(v => `${kind} ${v}`))
+  }
+
+  /** Which of these IDs a recorded request sends. */
+  static usedBy(recorded: Exchange, among: ReadonlyMap<string, unknown>): string[] {
+    if (!among.size) return []
+    const ids = new IdMap()
+    for (const id of among.keys()) { const at = id.indexOf(' '); ids.#add(id.slice(0, at), id.slice(at + 1), id.slice(at + 1)) }
+    ids.#found = []
+    ids.swap(recorded)
+    return ids.#found
+  }
 
   /** A recorded ID always means the same thing, so the first pair wins. Two IDs never share one replayed ID. */
   #add(kind: string, recorded: string, replayed: string) {
@@ -150,6 +169,7 @@ export class IdMap {
   #find(kind: string | null, value: string, where: Swap['where'], field: string, swaps: Swap[]): string {
     const used = isNumeric(value) ? kind : OPAQUE
     const to = (used ? this.#replayed.get(used)?.get(value) : undefined) ?? (where === 'body' ? this.#swapText(value) : undefined)
+    if (used && to !== undefined) this.#found?.push(`${used} ${value}`)
     if (used && to !== undefined && to !== value) swaps.push({ where, field, kind: used, from: value, to })
     return to ?? value
   }
