@@ -12,7 +12,7 @@ const exchange = (method: string, url: string, o: Options = {}): Exchange => ({
     headers: { ...json, ...(o.setCookie ? { 'set-cookie': o.setCookie } : {}) },
     requestBody: encodeBody(Buffer.from(o.request ? JSON.stringify(o.request) : '')), body: encodeBody(Buffer.from(JSON.stringify(o.response ?? null))),
   },
-  queries: (o.queries ?? []) as QueryEvent[],
+  queries: (o.queries ?? []) as QueryEvent[], outgoing: [], jobs: [],
 })
 const reply = (body: unknown, over: Partial<Reply> = {}): Reply => ({ status: 200, headers: json, body: Buffer.from(JSON.stringify(body)), ...over })
 const sent = (ids: IdMap, e: Exchange) => {
@@ -52,6 +52,12 @@ describe('swapping', () => {
     ids.learn(exchange('POST', '/login', { setCookie: [`sid=${OLD}; HttpOnly`] }), reply(null, { headers: { ...json, 'set-cookie': [`sid=${NEW}; HttpOnly`] } }))
     const { headers } = sent(ids, exchange('GET', '/me', { headers: { cookie: `theme=dark; sid=${OLD}`, authorization: `Bearer ${OLD}`, 'x-other': `${OLD}9` } }))
     expect(headers).toEqual({ cookie: `theme=dark; sid=${NEW}`, authorization: `Bearer ${NEW}`, 'x-other': `${OLD}9` })
+  })
+  it('swaps UUIDs inside text', () => {
+    const ids = new IdMap()
+    ids.learn(exchange('POST', '/orders', { response: { reference: UUID_A } }), reply({ reference: UUID_B }))
+    expect(sent(ids, exchange('POST', '/notes', { request: { text: `About ${UUID_A}, thanks`, other: `x${UUID_A}` } })).body)
+      .toEqual({ text: `About ${UUID_B}, thanks`, other: `x${UUID_A}` })
   })
   it('leaves a body without known IDs exactly as it was', () => {
     const e = exchange('POST', '/carts', { request: { a: 1 } })

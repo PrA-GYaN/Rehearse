@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     projects: [
       { test: { name: 'unit', include: ['packages/**/*.test.ts'] } },
-      { test: { name: 'e2e', include: ['tests/**/*.test.ts'], maxWorkers: 1, maxConcurrency: 3, testTimeout: 180_000, hookTimeout: 120_000 } },
+      { test: { name: 'e2e', include: ['tests/**/*.test.ts'], maxWorkers: 1, maxConcurrency: 2, testTimeout: 180_000, hookTimeout: 120_000 } },
     ],
   },
 })

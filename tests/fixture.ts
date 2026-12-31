@@ -1,8 +1,7 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import pg from 'pg'
 import { freePort, ReplayDatabase } from '../packages/engine/src/index.ts'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -13,7 +12,7 @@ const cli = path.join(root, 'packages/cli/src/main.ts')
 const { NODE_PATH: _, ...cleanEnv } = process.env
 
 /** The demo shop in its own Git repository, with a database that acts as the real one. */
-export async function createShop() {
+export async function createShop(services: Record<string, string> = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'rehearse-shop-'))
   // Rehearse gets a temporary folder of its own, so a test can check that nothing is left in it.
   const temp = `${dir}-tmp`
@@ -23,14 +22,11 @@ export async function createShop() {
   cpSync(shop, dir, { recursive: true, filter: f => !f.includes('node_modules') })
   symlinkSync(path.join(shop, 'node_modules'), path.join(dir, 'node_modules'))
   git('init', '-q', '-b', 'main')
-  git('add', 'src', 'package.json', 'schema.sql')
+  git('add', 'src', 'package.json', 'migrations')
   git('commit', '-qm', 'shop')
 
   const db = await ReplayDatabase.start()
-  const client = new pg.Client({ connectionString: db.url })
-  await client.connect()
-  await client.query(readFileSync(path.join(shop, 'schema.sql'), 'utf8'))
-  await client.end()
+  execFileSync(process.execPath, ['src/migrate.ts'], { cwd: dir, env: { ...cleanEnv, DATABASE_URL: db.url } })
 
   return {
     dir, temp, databaseUrl: db.url,
@@ -38,14 +34,15 @@ export async function createShop() {
     branch(name: string, change: (dir: string) => void) {
       git('checkout', '-qb', name)
       change(dir)
-      git('commit', '-qam', name)
+      git('add', 'src', 'migrations')
+      git('commit', '-qm', name)
       git('checkout', '-q', 'main')
     },
     applyPatch: (file: string) => execFileSync('git', ['apply', path.join(root, file)], { cwd: dir }),
     async record(name: string, traffic: (url: string) => Promise<unknown>) {
       const port = await freePort()
       const child: ChildProcess = spawn(process.execPath, [cli, 'record', '--name', name, '--', 'node', 'src/server.ts'], {
-        cwd: dir, env: { ...cleanEnv, TMPDIR: temp, DATABASE_URL: db.url, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: dir, env: { ...cleanEnv, ...services, TMPDIR: temp, DATABASE_URL: db.url, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
       })
       let output = ''
       const exit = new Promise<number | null>(r => child.once('close', r))
@@ -58,7 +55,7 @@ export async function createShop() {
     },
     run: (...args: string[]) =>
       new Promise<{ code: number; output: string }>(resolve => {
-        execFile(process.execPath, [cli, 'run', ...args], { cwd: dir, env: { ...cleanEnv, TMPDIR: temp } }, (error, stdout, stderr) =>
+        execFile(process.execPath, [cli, 'run', ...args], { cwd: dir, env: { ...cleanEnv, ...services, TMPDIR: temp } }, (error, stdout, stderr) =>
           resolve({ code: error ? Number(error.code) : 0, output: stdout + stderr }))
       }),
     async destroy() {

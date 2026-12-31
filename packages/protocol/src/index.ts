@@ -1,11 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
-export const FORMAT_VERSION = 1
+export const FORMAT_VERSION = 2
 /** Rows kept per query. The full result is still covered by `rowCount` and `rowsHash`. */
 export const MAX_ROWS = 200
 /** Sent by the replayer so the agent knows which recorded request this is, and when it happened. */
 export const REQUEST_HEADER = 'x-rehearse-request'
+/** Asks the agent to answer once the work started by earlier requests is finished: `<limit in ms>.<key>`. */
+export const IDLE_HEADER = 'x-rehearse-idle'
+/** The real address of an outgoing call that was redirected to the stub. */
+export const TARGET_HEADER = 'x-rehearse-target'
 export interface ReplayTag { request: number; at: number }
 export const formatTag = ({ request, at }: ReplayTag, key: string) => `${request}.${at}.${key}`
 /** Returns null when the header is missing or was not sent by our replayer. */
@@ -53,10 +57,29 @@ export interface QueryEvent {
   /** `file:line`, relative to the app's folder. */
   location: string | null
 }
+/** A call from the app to another service, with its answer. */
+export interface OutgoingEvent {
+  type: 'outgoing'
+  request: number | null
+  position: number
+  method: string
+  url: string
+  headers: Record<string, string | string[]>
+  body: Body
+  /** Null when no answer came back. `error` then says why. */
+  status: number | null
+  responseHeaders: Record<string, string | string[]>
+  responseBody: Body
+  error: string | null
+  durationMs: number
+  location: string | null
+}
+/** One attempt at a background job, linked to the request that started it. */
+export interface JobEvent { type: 'job'; request: number | null; name: string; failed: boolean; durationMs: number }
 /** Last event of a clean recording. If it is missing or `events` is wrong, something was lost. */
 export interface EndEvent { type: 'end'; events: number }
 
-export type AgentEvent = ListeningEvent | RequestEvent | ResponseEvent | QueryEvent | EndEvent
+export type AgentEvent = ListeningEvent | RequestEvent | ResponseEvent | QueryEvent | OutgoingEvent | JobEvent | EndEvent
 
 export interface RecordingMeta {
   version: number
@@ -72,6 +95,8 @@ export interface Exchange {
   request: RequestEvent
   response: ResponseEvent
   queries: QueryEvent[]
+  outgoing: OutgoingEvent[]
+  jobs: JobEvent[]
 }
 
 export class IncompleteRecordingError extends Error {
@@ -105,15 +130,10 @@ export function toExchanges(events: AgentEvent[]): Exchange[] {
     throw new IncompleteRecordingError(`expected ${end.events} events but found ${events.length - 1}`)
   }
   const responses = new Map<number, ResponseEvent>()
-  const queries = new Map<number, QueryEvent[]>()
-  for (const e of events) {
-    if (e.type === 'response') responses.set(e.request, e)
-    if (e.type === 'query' && e.request !== null) {
-      const list = queries.get(e.request) ?? []
-      list.push(e)
-      queries.set(e.request, list)
-    }
-  }
+  for (const e of events) if (e.type === 'response') responses.set(e.request, e)
+  const queries = Map.groupBy(events.filter(e => e.type === 'query'), e => e.request)
+  const outgoing = Map.groupBy(events.filter(e => e.type === 'outgoing'), e => e.request)
+  const jobs = Map.groupBy(events.filter(e => e.type === 'job'), e => e.request)
   return events
     .filter(e => e.type === 'request')
     .map(request => {
@@ -123,6 +143,8 @@ export function toExchanges(events: AgentEvent[]): Exchange[] {
         request,
         response,
         queries: (queries.get(request.request) ?? []).sort((a, b) => a.position - b.position),
+        outgoing: (outgoing.get(request.request) ?? []).sort((a, b) => a.position - b.position),
+        jobs: jobs.get(request.request) ?? [],
       }
     })
 }

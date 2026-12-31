@@ -1,16 +1,13 @@
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { chmodSync, createReadStream, createWriteStream, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { promisify } from 'node:util'
 import pg from 'pg'
+import { docker, remove, track } from './docker.ts'
 
-const exec = promisify(execFile)
-const IMAGE = 'rehearse-postgres:17'
+const IMAGE = 'rehearse-postgres:17-2' // raise the last number when the Dockerfile changes
 const dockerDir = path.resolve(import.meta.dirname, '../../../docker')
-
-const docker = async (...args: string[]) => (await exec('docker', args, { maxBuffer: 1e7 })).stdout.trim()
 
 let image: Promise<unknown> | undefined
 const ensureImage = () => {
@@ -51,17 +48,23 @@ export async function takeSnapshot(databaseUrl: string, file: string) {
 
 /** A throwaway PostgreSQL server whose clock can be moved. */
 export class ReplayDatabase {
+  /** For the app. Without a network, it only works inside a container that shares this one's. */
   readonly url: string
-  readonly #container: string
+  readonly container: string
+  readonly #host: string
+  readonly #port: number
   readonly #clockDir: string
 
-  private constructor(container: string, port: string, clockDir: string) {
-    this.#container = container
+  private constructor(container: string, host: string, port: number, clockDir: string) {
+    this.container = container
+    this.#host = host
+    this.#port = port
     this.#clockDir = clockDir
     this.url = `postgres://postgres@127.0.0.1:${port}/app`
   }
 
-  static async start(): Promise<ReplayDatabase> {
+  /** With `socketDir`, the server has no network and is reached through a socket in that folder. */
+  static async start(socketDir?: string): Promise<ReplayDatabase> {
     await ensureImage()
     const clockDir = mkdtempSync(path.join(tmpdir(), 'rehearse-clock-'))
     chmodSync(clockDir, 0o755)
@@ -69,29 +72,37 @@ export class ReplayDatabase {
     let container = ''
     try {
       container = await docker('run', '-d', '--rm', '--label', 'rehearse=1', '--memory', '512m',
-        '-p', '127.0.0.1::5432', '-v', `${clockDir}:/clock:ro`, IMAGE)
-      const port = (await docker('port', container, '5432/tcp')).split('\n')[0]?.split(':').at(-1) ?? ''
-      const db = new ReplayDatabase(container, port, clockDir)
+        '-v', `${clockDir}:/clock:ro`,
+        ...(socketDir ? ['--network', 'none', '-v', `${socketDir}:/shared`] : ['-p', '127.0.0.1::5432']), IMAGE,
+        '-c', 'listen_addresses=*', '-c', 'fsync=off', '-c', 'shared_buffers=64MB',
+        ...(socketDir ? ['-c', 'unix_socket_directories=/var/run/postgresql,/shared'] : []))
+      track(container)
+      const port = socketDir ? 5432 : Number((await docker('port', container, '5432/tcp')).split('\n')[0]?.split(':').at(-1))
+      const db = new ReplayDatabase(container, socketDir ?? '127.0.0.1', port, clockDir)
       await db.#ready()
       return db
     } catch (error) {
-      if (container) await docker('rm', '-f', container).catch(() => {})
+      if (container) await remove(container)
       rmSync(clockDir, { recursive: true, force: true })
       throw error
     }
   }
 
+  connect(timeoutMs = 10_000) {
+    const client = new pg.Client({ host: this.#host, port: this.#port, user: 'postgres', database: 'app', connectionTimeoutMillis: timeoutMs })
+    client.on('error', () => {})
+    return client
+  }
+
   async #ready() {
-    const admin = this.url.replace(/app$/, 'postgres')
-    for (const deadline = Date.now() + 30_000; ; ) {
-      const client = new pg.Client({ connectionString: admin, connectionTimeoutMillis: 1000 })
-      client.on('error', () => {})
+    for (const deadline = Date.now() + 60_000; ; ) {
+      const client = this.connect(1000)
       try {
         await client.connect()
-        await client.query('create database app')
         await client.end()
         return
       } catch (error) {
+        void client.end().catch(() => {})
         if (Date.now() > deadline) throw new Error('the replay database did not start', { cause: error })
         await new Promise(r => setTimeout(r, 100))
       }
@@ -100,7 +111,7 @@ export class ReplayDatabase {
 
   restore(file: string) {
     return runWithFile(
-      ['exec', '-i', this.#container, 'pg_restore', '-h', '/var/run/postgresql', '-U', 'postgres', '-d', 'app',
+      ['exec', '-i', this.container, 'pg_restore', '-h', '/var/run/postgresql', '-U', 'postgres', '-d', 'app',
         '--no-owner', '--no-privileges', '--exit-on-error'],
       { input: file },
     )
@@ -114,7 +125,7 @@ export class ReplayDatabase {
   }
 
   async stop() {
-    await docker('rm', '-f', this.#container).catch(() => {})
+    await remove(this.container)
     rmSync(this.#clockDir, { recursive: true, force: true })
   }
 }

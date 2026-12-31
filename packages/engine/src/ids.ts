@@ -2,7 +2,7 @@
  * Matches IDs and tokens. A recorded request can contain an ID that is different in the replay, such as
  * a session token. Pairs are learned from responses, then swapped into later requests.
  */
-import { decodeBody, type Exchange } from '@rehearse/protocol'
+import { decodeBody, type Exchange, type OutgoingEvent } from '@rehearse/protocol'
 
 export interface Swap { where: 'path' | 'query' | 'header' | 'cookie' | 'body'; field: string; kind: string; from: string; to: string }
 export interface Reply { status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }
@@ -11,6 +11,8 @@ export interface Outgoing { url: string; headers: Record<string, string | string
 /** UUIDs and long random tokens. They are unique, so they can be matched anywhere. */
 const OPAQUE = 'token'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** UUIDs are easy to recognise, so they are also matched inside text, such as an email subject. */
+const UUIDS_IN_TEXT = /(?<![\w-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])/gi
 const isToken = (s: string) =>
   s.length >= 16 && /^[\w\-+/=.~%]+$/.test(s) && /[a-z]/i.test(s) && (/\d/.test(s) || (s.length >= 20 && /[a-z]/.test(s) && /[A-Z]/.test(s)))
 export const isOpaque = (s: unknown): s is string => typeof s === 'string' && (UUID.test(s) || isToken(s))
@@ -36,8 +38,12 @@ const kindOfUrl = (url: string) => {
   return last ? singular(last) : null
 }
 
+/** The address without its IDs, so calls can be matched when an ID is different. */
+export const urlPattern = (url: string) =>
+  url.split(/([/?&=])/).map((part, i) => (i > 4 && (isNumeric(part) || isOpaque(decode(part))) ? '*' : part)).join('')
+
 /** Tables whose rows had this ID. `POST /carts/5/checkout` returns an order, which only its query shows. */
-function kindsOfRows({ queries }: Exchange, id: string): string[] {
+function kindsOfRows({ queries }: Pick<Exchange, 'queries'>, id: string): string[] {
   return queries.flatMap(q => {
     const table = /^\s*(?:insert\s+into|update)\s+(?:"?\w+"?\.)?"?(\w+)/i.exec(q.sql)?.[1]
     return table && q.rows.some(r => isObject(r) && String(r.id) === id) ? [singular(table)] : []
@@ -84,6 +90,17 @@ export class IdMap {
     this.#learnValue(parseJson(decodeBody(recorded.response.body)), parseJson(reply.body), '', kindOfUrl(recorded.request.url), recorded)
   }
 
+  /** Values the app created and sent out, such as an order reference, before any response shows them. */
+  learnCall(recorded: OutgoingEvent, url: string, body: Buffer) {
+    this.#learnUrl(recorded.url, url)
+    if (isJson(recorded.headers)) this.#learnValue(parseJson(decodeBody(recorded.body)), parseJson(body), '', kindOfUrl(recorded.url), { queries: [] })
+  }
+
+  /** What a recorded call looks like on this side. */
+  swapCall(call: OutgoingEvent): { url: string; body: Buffer } {
+    return { url: this.#swapUrl(call.url, []), body: this.swapBody(call.headers, decodeBody(call.body), call.url) }
+  }
+
   #learnUrl(from: string, to: string) {
     const [a, b] = [from, to].map(u => u.split(/[/?&=]/).map(decode)) as [string[], string[]]
     if (a.length !== b.length) return
@@ -94,7 +111,7 @@ export class IdMap {
     })
   }
 
-  #learnValue(a: unknown, b: unknown, key: string, parent: string | null, exchange: Exchange) {
+  #learnValue(a: unknown, b: unknown, key: string, parent: string | null, exchange: Pick<Exchange, 'queries'>) {
     if (Array.isArray(a) && Array.isArray(b)) {
       if (a.length === b.length) for (let i = 0; i < a.length; i++) this.#learnValue(a[i], b[i], key, parent, exchange) // otherwise the items don't line up
     } else if (isObject(a) && isObject(b)) {
@@ -117,24 +134,30 @@ export class IdMap {
     const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name,
       name === 'cookie' ? this.#swapCookies(String(value), swaps)
       : Array.isArray(value) ? value.map(v => this.#swapWords(v, name, swaps)) : this.#swapWords(value, name, swaps)]))
-    const recorded = decodeBody(response.requestBody)
-    let body = recorded
-    if (isJson(request.headers)) {
+    return { url, headers, body: this.swapBody(request.headers, decodeBody(response.requestBody), request.url, swaps), swaps }
+  }
+
+  swapBody(headers: Reply['headers'], body: Buffer, url: string, swaps: Swap[] = []): Buffer {
+    if (isJson(headers)) {
       const before = swaps.length
-      const value = this.#swapValue(parseJson(recorded), '', kindOfUrl(request.url), swaps)
-      if (swaps.length > before) body = Buffer.from(JSON.stringify(value)) // untouched bodies stay byte for byte the same
-    } else if (String(request.headers['content-type'] ?? '').includes('x-www-form-urlencoded')) {
-      body = Buffer.from(this.#swapParams(recorded.toString('utf8'), 'body', swaps))
+      const value = this.#swapValue(parseJson(body), '', kindOfUrl(url), swaps)
+      return swaps.length > before ? Buffer.from(JSON.stringify(value)) : body // untouched bodies stay byte for byte the same
     }
-    return { url, headers, body, swaps }
+    if (!String(headers['content-type'] ?? '').includes('x-www-form-urlencoded')) return body
+    return Buffer.from(this.#swapParams(body.toString('utf8'), 'body', swaps))
   }
 
   #find(kind: string | null, value: string, where: Swap['where'], field: string, swaps: Swap[]): string {
     const used = isNumeric(value) ? kind : OPAQUE
-    const to = used ? this.#replayed.get(used)?.get(value) : undefined
+    const to = (used ? this.#replayed.get(used)?.get(value) : undefined) ?? (where === 'body' ? this.#swapText(value) : undefined)
     if (used && to !== undefined && to !== value) swaps.push({ where, field, kind: used, from: value, to })
     return to ?? value
   }
+
+  #swapText = (text: string) => text.replace(UUIDS_IN_TEXT, id => this.#replayed.get(OPAQUE)?.get(id) ?? id)
+
+  /** The text as it was recorded, with this side's new UUIDs translated back. */
+  recordedText = (text: string) => text.replace(UUIDS_IN_TEXT, id => this.recordedToken(id) ?? id)
 
   #swapUrl(url: string, swaps: Swap[]): string {
     const at = url.indexOf('?')
@@ -180,9 +203,14 @@ export class IdMap {
     return typeof value === 'number' ? Number(to) : to
   }
 
+  /** The recorded token this replayed one stands for, also if it stayed the same. */
+  recordedToken(replayed: string): string | undefined {
+    return this.#recorded.get(OPAQUE)?.get(replayed)
+  }
+
   /** The recorded token this replayed one stands for, if the replay created a new one. */
   replacedToken(replayed: string): string | undefined {
-    const recorded = this.#recorded.get(OPAQUE)?.get(replayed)
+    const recorded = this.recordedToken(replayed)
     return recorded === replayed ? undefined : recorded
   }
 
@@ -195,6 +223,6 @@ export class IdMap {
       return maps.some(m => m?.get(String(recorded)) === String(replayed))
     }
     if (typeof recorded !== 'string' || typeof replayed !== 'string') return false
-    return this.#replayed.get(OPAQUE)?.get(recorded) === replayed || (recorded.includes('/') && this.#swapUrl(recorded, []) === replayed)
+    return this.#replayed.get(OPAQUE)?.get(recorded) === replayed || this.#swapText(recorded) === replayed || (recorded.includes('/') && this.#swapUrl(recorded, []) === replayed)
   }
 }

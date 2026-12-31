@@ -37,13 +37,27 @@ Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself 
 - **Time:** the app's clock and the database clock both start each request at the moment it was recorded, so old sessions still work.
 - **Randomness:** `Math.random`, `crypto.randomUUID`, `crypto.randomBytes` and similar give both versions the same values. This only works in replay mode, which needs a one-time key and refuses to start when `NODE_ENV=production`.
 - **IDs and tokens:** when a replay creates a different ID or session token, Rehearse swaps it into the later requests that used the recorded one. A cart ID is only swapped where a cart ID belongs, never into a quantity.
+- **Outside services:** a replayed app runs in a container with no network at all. Its HTTP calls go to a stand-in that gives the recorded answers, so no card is charged and no email is sent.
+- **Background jobs:** after each request, Rehearse waits for the `pg-boss` jobs it started, up to 30 seconds.
 - **Trust check:** the old version's replay is also compared with the recording. If fewer than 95% of requests give the recorded answer, the report starts with a warning, and finding no differences no longer counts as a pass.
+
+## What is compared
+
+- **Responses:** status, JSON body, cookies and selected headers
+- **Outgoing calls:** address, content and number, so a duplicate charge or an unsent email is found
+- **Background jobs:** how often each one ran or failed
+- **The final database:** row by row, so a missing write is found even when no response shows it
+
+If your change has a migration, add `--migrate "<command>"`. New tables and columns are listed separately, not counted as differences.
 
 ## Current limits
 
 - **Use made-up data only.** Recordings hold full requests and a full database copy, and are not encrypted yet.
-- **Outside services are not blocked yet.** A replayed app that sends emails or charges cards will really do it.
 - Requests that overlapped are replayed one after another, so bugs that need overlap are not found.
 - IDs are matched in JSON and form fields named like `id`, `cart_id` or `cartId`, in URLs, and in cookies. IDs inside other text are not.
 - The app must read `DATABASE_URL` and `PORT`, use PostgreSQL 17 or older through `pg`, and take all its requests from one process.
+- Replays need Linux with Docker. The app runs in the `node:<version>-slim` image, so its start command and any native packages must work there.
+- Start `rehearse run` with the same environment variables as the recording, such as service addresses.
+- Outgoing calls are recorded when made with `fetch`, `http` or `https`. Other connections are blocked during a replay, but not answered.
+- Only the first attempt of a failing job is replayed, and job queues other than `pg-boss` are not waited for.
 - Both versions use the packages installed in your working folder, so changed dependencies are not tested.

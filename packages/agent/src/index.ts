@@ -1,5 +1,5 @@
 /**
- * Loaded into the app with `node --import`. Records requests, responses and queries.
+ * Loaded into the app with `node --import`. Records requests, responses, queries, outgoing calls and jobs.
  * It must never change what the app does, and never fail silently.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -7,14 +7,26 @@ import { createHash } from 'node:crypto'
 import { closeSync, openSync, writeSync } from 'node:fs'
 import http from 'node:http'
 import { createRequire } from 'node:module'
+import net from 'node:net'
 import path from 'node:path'
-import { type AgentEvent, encodeBody, MAX_ROWS, parseTag, REQUEST_HEADER } from '@rehearse/protocol'
+import { type AgentEvent, encodeBody, IDLE_HEADER, MAX_ROWS, parseTag, REQUEST_HEADER } from '@rehearse/protocol'
+import { Jobs } from './jobs.ts'
+import { patchOutgoing } from './outgoing.ts'
 import { installClock, installRandomness, Randomness, replayKey, setClock } from './replay.ts'
 
-interface Context { request: number; positions: { next: number }; location: string | null; random?: Randomness }
+interface Context { request: number | null; positions: { next: number }; location: string | null; random?: Randomness }
 
 /** Requests that have not finished yet. */
 let active = 0
+/** Queries and outgoing calls that have not finished yet, also after their request was answered. */
+let working = 0
+const startWork = () => {
+  working++
+  let done = false
+  return () => { if (!done) working = Math.max(0, working - 1); done = true }
+}
+const jobs = new Jobs<Context>()
+const isBusy = () => active > 0 || working > 0 || jobs.unfinished.length > 0
 
 const file = process.env.REHEARSE_EVENTS
 const replaying = process.env.REHEARSE_MODE === 'replay'
@@ -31,7 +43,53 @@ function install(file: string) {
   }
   patchHttp(als, writer, key)
   patchPg(als, writer)
+  patchOutgoing({
+    stub: key ? (process.env.REHEARSE_STUB ?? '/nowhere') : null,
+    write: writer.write,
+    caller: () => {
+      const ctx = als.getStore()
+      return { request: ctx?.request ?? null, position: ctx ? ctx.positions.next++ : 0, location: callSite() }
+    },
+    started: () => (als.getStore() ? startWork() : () => {}),
+  })
+  jobs.install({ firstAttemptOnly: replaying }, () => als.getStore(), async ({ name, origin, run }) => {
+    const request = origin?.request ?? null
+    const context: Context = { request, positions: origin?.positions ?? { next: 0 }, location: null }
+    if (key) context.random = new Randomness(`${request}:job:${name}`)
+    const started = performance.now()
+    let failed = true
+    try {
+      const result = await als.run(context, run)
+      failed = false
+      return result
+    } finally {
+      writer.write({ type: 'job', request, name, failed, durationMs: performance.now() - started })
+    }
+  })
 }
+
+/** Waits for jobs, queries and outgoing calls. Returns what was still not finished at the limit. */
+async function waitUntilIdle(limitMs: number): Promise<string[]> {
+  const pause = (ms: number) => new Promise(r => setTimeout(r, ms))
+  const tick = () => new Promise(r => setImmediate(r))
+  for (const start = performance.now(); performance.now() - start < limitMs; ) {
+    if (!isBusy()) {
+      // Work often starts more work, so look again a moment later.
+      await tick()
+      await tick()
+      if (!isBusy()) return []
+    }
+    jobs.wake()
+    await pause(5)
+  }
+  const unfinished = jobs.unfinished.length ? jobs.unfinished : ['a query or outgoing call']
+  jobs.forget()
+  working = 0
+  return unfinished
+}
+
+/** How long a stopping app may take to finish its requests and queued jobs. */
+const STOP_LIMIT_MS = 30_000
 
 type Writer = ReturnType<typeof createWriter>
 
@@ -68,10 +126,11 @@ function createWriter(file: string) {
     process.on(signal, () => {
       // Exit like Node would, but only when the app has no handler of its own.
       if (process.listenerCount(signal) > 1) return
-      // Let running requests finish, or the recording would be incomplete.
-      const deadline = Date.now() + 5000
-      const check = () => (active === 0 || Date.now() > deadline ? process.exit(code) : setTimeout(check, 20))
-      check()
+      // Let running requests and their jobs finish, or the recording would be incomplete.
+      void waitUntilIdle(STOP_LIMIT_MS).then(unfinished => {
+        if (unfinished.length) console.error(`rehearse: stopped before this was finished, so its calls are not recorded: ${unfinished.join(', ')}`)
+        process.exit(code)
+      })
     })
   }
   return { write }
@@ -88,10 +147,23 @@ function patchHttp(als: AsyncLocalStorage<Context>, writer: Writer, key: string 
   http.Server.prototype.emit = function (this: http.Server, event: string, ...args: any[]) {
     if (event === 'listening') {
       const address = this.address()
-      if (address && typeof address === 'object') writer.write({ type: 'listening', port: address.port })
+      if (address && typeof address === 'object') {
+        const listening = () => writer.write({ type: 'listening', port: address.port })
+        const gate = process.env.REHEARSE_GATE
+        if (key && gate && !gateOpen) {
+          gateOpen = true
+          openGate(gate, address.address === '::1' ? '::1' : '127.0.0.1', address.port, listening)
+        } else listening()
+      }
     }
     if (event !== 'request') return emit.call(this, event, ...args)
     const [req, res] = args as [http.IncomingMessage, http.ServerResponse]
+    if (key && req.headers[IDLE_HEADER]) {
+      const [limit, given] = String(req.headers[IDLE_HEADER]).split('.')
+      if (given === key) void waitUntilIdle(Number(limit)).then(unfinished => res.end(JSON.stringify(unfinished)))
+      else res.writeHead(403).end()
+      return true
+    }
     const context: Context = { request: next++, positions: { next: 0 }, location: null }
     if (key) {
       const tag = parseTag(req.headers[REQUEST_HEADER], key)
@@ -101,9 +173,20 @@ function patchHttp(als: AsyncLocalStorage<Context>, writer: Writer, key: string 
       context.request = tag.request
       context.random = new Randomness(String(tag.request))
     }
-    capture(context.request, req, res, writer)
+    capture(context.request as number, req, res, writer)
     return als.run(context, () => emit.call(this, event, ...args))
   } as typeof emit
+}
+
+let gateOpen = false
+/** The replayed app has no network, so the replayer reaches it through a socket file. */
+function openGate(file: string, host: string, port: number, ready: () => void) {
+  net.createServer(outside => {
+    const inside = net.connect(port, host)
+    outside.pipe(inside).pipe(outside)
+    outside.once('error', () => inside.destroy())
+    inside.once('error', () => outside.destroy())
+  }).listen(file, ready).unref()
 }
 
 function capture(request: number, req: http.IncomingMessage, res: http.ServerResponse, writer: Writer) {
@@ -158,7 +241,7 @@ function capture(request: number, req: http.IncomingMessage, res: http.ServerRes
   })
 }
 
-const agentFile = import.meta.filename
+const agentDir = `${import.meta.dirname}${path.sep}`
 
 /** First stack frame that belongs to the app itself. */
 function callSite(): string | null {
@@ -167,7 +250,7 @@ function callSite(): string | null {
   const stack = new Error().stack ?? ''
   Error.stackTraceLimit = limit
   for (const line of stack.split('\n').slice(1)) {
-    if (line.includes('node_modules') || line.includes('node:') || line.includes(agentFile)) continue
+    if (line.includes('node_modules') || line.includes('node:') || line.includes(agentDir)) continue
     const match = /\(?((?:file:\/\/)?\/[^()]*?):(\d+):\d+\)?$/.exec(line)
     if (match?.[1]) return `${path.relative(process.cwd(), decodeURI(match[1].replace('file://', '')))}:${match[2]}`
   }
@@ -204,14 +287,17 @@ function patchPg(als: AsyncLocalStorage<Context>, writer: Writer) {
         durationMs: performance.now() - started, location,
       })
     }
+    const finished = ctx ? startWork() : () => {}
     const wrap = (cb: any) => function (this: any, error: any, result: any) {
       record(error, result)
+      finished()
       return cb.call(this, error, result)
     }
     if (typeof values === 'function') return query.call(this, config, wrap(values))
     if (typeof callback === 'function') return query.call(this, config, values, wrap(callback))
     const returned = query.call(this, config, values)
-    if (typeof returned?.then === 'function') returned.then((r: any) => record(null, r), (e: any) => record(e, null))
+    if (typeof returned?.then === 'function') returned.then((r: any) => record(null, r), (e: any) => record(e, null)).finally(finished)
+    else finished() // a cursor or stream, which is not recorded
     return returned
   }
 

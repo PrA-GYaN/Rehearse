@@ -53,7 +53,9 @@ describe.concurrent('rehearsal', () => {
     const { code, output } = await compare('rounding')
     expect(expectedRoundingChanges.length).toBeGreaterThan(0)
     expect([...output.matchAll(/^#(\d+) POST \/carts\/\d+\/checkout$/gm)].map(m => Number(m[1]))).toEqual(expectedRoundingChanges)
-    expect(output.match(/^ {2}\S/gm)).toHaveLength(expectedRoundingChanges.length) // only total_cents, nothing else
+    // only total_cents, in the response and in the saved order
+    expect(output.match(/^ {2}\S/gm)).toHaveLength(expectedRoundingChanges.length * 2)
+    expect(output.match(/^ {2}orders #\d+\.total_cents: /gm)).toHaveLength(expectedRoundingChanges.length)
     expect(output).toMatch(/\$\.total_cents: \d+ -> \d+/)
     expect(code).toBe(1)
   })
