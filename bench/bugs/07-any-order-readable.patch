@@ -1,0 +1,13 @@
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..1b1872c 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -24,7 +24,7 @@ export function addOrderRoutes(app: Express, db: pg.Pool) {
+   app.get('/orders/:id', async (req, res) => {
+     const account = await currentAccount(db, req)
+     if (!account) return void res.status(401).json({ error: 'not logged in' })
+-    const { rows } = await db.query('select * from orders where id = $1 and account_id = $2', [req.params.id, account.id])
++    const { rows } = await db.query('select * from orders where id = $1', [req.params.id])
+     if (!rows[0]) return void res.status(404).json({ error: 'order not found' })
+     const items = await db.query(
+       `select i.product_id, p.name, i.quantity, i.price_cents from order_items i join products p on p.id = i.product_id

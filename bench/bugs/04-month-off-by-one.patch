@@ -1,0 +1,13 @@
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..fa97f6f 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -8,7 +8,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
+ /** Orders arrive three days later. A plain date, because no hour is promised. */
+ export function deliveryDate(ordered: Date): string {
+   const d = new Date(ordered.getTime() + 3 * DAY_MS)
+-  return [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()].map(n => String(n).padStart(2, '0')).join('-')
++  return [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()].map(n => String(n).padStart(2, '0')).join('-')
+ }
+ 
+ export function addOrderRoutes(app: Express, db: pg.Pool) {

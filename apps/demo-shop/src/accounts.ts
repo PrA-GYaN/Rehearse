@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import type { Express, Request } from 'express'
 import type pg from 'pg'
 
-export interface Account { id: string; email: string; name: string }
+export interface Account { id: string; email: string; name: string; phone: string | null }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const derive = promisify<string, string, number, Buffer>(scrypt)
@@ -25,7 +25,7 @@ export async function currentAccount(db: pg.Pool, req: Request): Promise<Account
   const token = sessionToken(req)
   if (!token) return null
   const { rows } = await db.query(
-    `select a.id, a.email, a.name from sessions s join accounts a on a.id = s.account_id
+    `select a.id, a.email, a.name, a.phone from sessions s join accounts a on a.id = s.account_id
      where s.token_hash = $1 and s.expires_at > now()`, [sha256(token)])
   return rows[0] ?? null
 }
@@ -62,5 +62,16 @@ export function addAccountRoutes(app: Express, db: pg.Pool) {
     const account = await currentAccount(db, req)
     if (!account) return void res.status(401).json({ error: 'not logged in' })
     res.json(account)
+  })
+
+  /** Only changes what is sent. A phone number of null removes it. */
+  app.patch('/me', async (req, res) => {
+    const account = await currentAccount(db, req)
+    if (!account) return void res.status(401).json({ error: 'not logged in' })
+    const { name, phone } = req.body ?? {}
+    const { rows } = await db.query(
+      `update accounts set name = coalesce($2, name), phone = case when $3 then $4 else phone end
+       where id = $1 returning id, email, name, phone`, [account.id, name ?? null, phone !== undefined, phone ?? null])
+    res.json(rows[0])
   })
 }

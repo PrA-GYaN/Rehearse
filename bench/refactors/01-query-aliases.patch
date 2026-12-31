@@ -1,0 +1,24 @@
+diff --git a/src/app.ts b/src/app.ts
+index 566d887..5fa1230 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -10,8 +10,8 @@ import { charge } from './services.ts'
+ 
+ const CART_LINES = `
+   select p.id as product_id, p.name, p.price_cents, i.quantity
+-  from cart_items i join products p on p.id = i.product_id
+-  where i.cart_id = $1 order by p.id`
++  from products p inner join cart_items i on i.product_id = p.id
++  where i.cart_id = $1 order by i.product_id asc`
+ 
+ const PAGE_SIZE = 3
+ 
+@@ -33,7 +33,7 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
+   })
+ 
+   app.get('/products/:id', async (req, res) => {
+-    const { rows } = await db.query('select id, name, price_cents from products where id = $1', [req.params.id])
++    const { rows } = await db.query('select p.id, p.name, p.price_cents from products as p where p.id = $1 limit 1', [req.params.id])
+     if (!rows[0]) return void res.status(404).json({ error: 'product not found' })
+     res.json(rows[0])
+   })

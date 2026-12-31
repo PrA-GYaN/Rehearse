@@ -1,0 +1,15 @@
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..daef0f9 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -37,8 +37,8 @@ export function addOrderRoutes(app: Express, db: pg.Pool) {
+     if (!account) return void res.status(401).json({ error: 'not logged in' })
+     const { rows } = await db.query(
+       `update orders set cancelled_at = now()
+-       where id = $1 and account_id = $2 and cancelled_at is null and created_at > now() - interval '14 days' returning *`,
+-      [req.params.id, account.id])
++       where id = $1 and cancelled_at is null and created_at > now() - interval '14 days' returning *`,
++      [req.params.id])
+     const order = rows[0]
+     if (!order) return void res.status(404).json({ error: 'no order to cancel' })
+     await refund(order.reference, order.total_cents)
