@@ -24,11 +24,14 @@ const bugs = BUGS.filter(wanted), refactors = REFACTORS.filter(wanted), warnings
 interface Result { kind: 'unchanged' | 'refactor' | 'bug' | 'warning'; name: string; heldOut: boolean; ok: boolean; cause: boolean | null; exitCode: number; seconds: number; output: string }
 const results: Result[] = []
 
+/** Several rehearsals of the same branch can run at once, so only the number says which one this was. */
+const savedAs = (output: string) => Number(/Saved as rehearsal (\d+)/.exec(output)?.[1] ?? 0)
+
 /** The finding that affects the most must show the right cause. One further down does not count. */
-function rightCause(dir: string, branch: string, { kind, shows, file }: ExpectedCause): boolean {
+function rightCause(dir: string, output: string, { kind, shows, file }: ExpectedCause): boolean {
   const results = new Results(path.join(dir, '.rehearse/results.db'), { readOnly: true })
   try {
-    const run = results.rehearsals({ limit: 500, offset: 0 }).items.find(r => r.candidate === branch)
+    const run = results.rehearsal(savedAs(output))
     const cause = run && results.findings(run.id, { limit: 1, offset: 0 }).items[0]?.cause
     if (cause?.kind !== kind) return false
     const place = cause.at ?? cause.after
@@ -40,11 +43,11 @@ function rightCause(dir: string, branch: string, { kind, shows, file }: Expected
 }
 
 /** With nothing expected, any warning is a false alarm. */
-function rightWarning(dir: string, branch: string, expected?: ExpectedWarning): boolean {
+function rightWarning(dir: string, output: string, expected?: ExpectedWarning): boolean {
   const results = new Results(path.join(dir, '.rehearse/results.db'), { readOnly: true })
   try {
-    const run = results.rehearsals({ limit: 500, offset: 0 }).items.find(r => r.candidate === branch)
-    const { coverage, extraQueries = [] } = (run && results.rehearsal(run.id)?.summary) ?? {}
+    const run = results.rehearsal(savedAs(output))
+    const { coverage, extraQueries = [] } = run?.summary ?? {}
     if (!coverage || coverage.notLoaded.length || coverage.notChecked.length) return false
     if (!expected) return !coverage.notRun.length && !extraQueries.length
     if (expected.kind === 'extra-queries') return !coverage.notRun.length && extraQueries.length === 1 && extraQueries.every(q => q.route === expected.route && expected.shows.test(q.query) && q.location?.startsWith(`${expected.file}:`))
@@ -87,8 +90,8 @@ try {
       const started = performance.now()
       const { code, output } = await shop.run('--recording', 'trust', '--base', 'main', '--candidate', branch, '--migrate', 'node src/migrate.ts')
       const expected = kind === 'bug' ? bugs.find(b => `bugs-${b.file}` === branch)?.cause : undefined
-      const cause = expected && code === 1 ? rightCause(shop.dir, branch, expected) : null
-      const result = { kind, name, heldOut, ok: kind === 'bug' ? code === 1 : code === 0 && rightWarning(shop.dir, branch, warnings.find(w => `warnings-${w.file}` === branch)?.warns), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
+      const cause = expected && code === 1 ? rightCause(shop.dir, output, expected) : null
+      const result = { kind, name, heldOut, ok: kind === 'bug' ? code === 1 : code === 0 && rightWarning(shop.dir, output, warnings.find(w => `warnings-${w.file}` === branch)?.warns), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
       results.push(result)
       console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : `${cause ? ', right cause' : ', WRONG CAUSE'}, ${findings(output)}`}${heldOut ? ', set aside' : ''}`)
       if (cause === false && !heldOut) console.log(output.split('\n\n#')[0]?.trim().replace(/^/gm, '         '))
