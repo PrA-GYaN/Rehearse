@@ -19,6 +19,8 @@ const lines = 'select * from cart_items where cart_id = $1'
 /** A checkout that rounds differently, among thousands of requests. */
 const rounding: Saved = {
   total: TOTAL, fidelity: { matched: TOTAL, total: TOTAL, mismatches: [] }, background: [], unfinished: 0, candidateStopped: null, unstable: [],
+  coverage: { changed: 9, notRun: [{ file: 'src/checkout.ts', from: 50, to: 52, lines: 2, version: 'candidate', name: 'refund' }], notLoaded: ['src/export.ts'], notChecked: [] },
+  extraQueries: [{ route: 'GET /orders/*', query: lines, location: 'src/orders.ts:9', times: 41, timesBefore: 1, total: 43, totalBefore: 2, example: 7, requests: 3 }],
   database: { differences: [{ path: 'orders #o-7.total', kind: 'changed', base: '10.01', candidate: '10.02' }], ignored: [{ path: 'orders #o-7.at', reason: 'time' }], schemaChanges: [] },
   results: Array.from({ length: TOTAL }, (_, i) => {
     const checkout = i % 2 === 0
@@ -39,7 +41,7 @@ const rounding: Saved = {
     ],
   }]]),
 }
-const same: Saved = { ...rounding, total: 2, fidelity: { matched: 2, total: 2, mismatches: [] }, findings: [], details: new Map(), database: { differences: [], ignored: [], schemaChanges: [] }, results: rounding.results.slice(0, 2).map(r => ({ ...r, differences: [] })) }
+const same: Saved = { ...rounding, coverage: null, extraQueries: [], total: 2, fidelity: { matched: 2, total: 2, mismatches: [] }, findings: [], details: new Map(), database: { differences: [], ignored: [], schemaChanges: [] }, results: rounding.results.slice(0, 2).map(r => ({ ...r, differences: [] })) }
 
 const dir = mkdtempSync(path.join(tmpdir(), 'rehearse-report-'))
 let server: ChildProcess
@@ -110,6 +112,18 @@ describe.concurrent('report', () => {
     // Recorded content is shown as text and never runs.
     await page.getByText('onerror=').first().waitFor()
     expect(await page.evaluate(() => (window as any).hacked)).toBeUndefined()
+  }))
+
+  it('warns about changed lines that never ran, and about repeated queries', () => withPage(async page => {
+    await page.goto(`${url}/rehearsals/1`)
+    await page.getByRole('heading', { name: '2 of 9 changed lines never ran' }).waitFor()
+    await page.getByText('src/checkout.ts:50-52').waitFor()
+    await page.getByText('src/export.ts').waitFor()
+    await page.getByRole('heading', { name: 'GET /orders/* now makes up to 43 queries instead of 2' }).waitFor()
+    await page.getByRole('link', { name: 'request 7', exact: true }).click()
+    await heading(page, /carts\/7/)
+    await page.goto(`${url}/rehearsals/2`)
+    await page.getByText('Which of the changed lines ran could not be measured.').waitFor()
   }))
 
   it('searches and filters', () => withPage(async page => {

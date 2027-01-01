@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { BUGS, REFACTORS } from './cases.ts'
+import { BUGS, REFACTORS, WARNINGS } from './cases.ts'
 
 let dir: string
 beforeAll(() => {
@@ -13,7 +13,7 @@ beforeAll(() => {
 })
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-describe.each([['bugs', BUGS, 20], ['refactors', REFACTORS, 5]] as const)('%s', (folder, cases, count) => {
+describe.each([['bugs', BUGS, 20], ['refactors', REFACTORS, 5], ['warnings', WARNINGS, 4]] as const)('%s', (folder, cases, count) => {
   it('lists every patch once', () => {
     expect(cases).toHaveLength(count)
     expect(cases.map(c => `${c.file}.patch`)).toEqual(readdirSync(path.join(import.meta.dirname, folder)).sort())
@@ -23,4 +23,18 @@ describe.each([['bugs', BUGS, 20], ['refactors', REFACTORS, 5]] as const)('%s', 
   })
 })
 it('sets 8 bugs aside', () => expect(BUGS.filter(b => b.heldOut)).toHaveLength(8))
+it('names only changed lines as not run', () => {
+  for (const { file, warns } of WARNINGS) {
+    if (warns?.kind !== 'not-run') continue
+    const added: number[] = []
+    let line = 0
+    for (const l of readFileSync(path.join(import.meta.dirname, 'warnings', `${file}.patch`), 'utf8').split('\n')) {
+      const start = /^@@ -\S+ \+(\d+)/.exec(l)
+      if (start) line = Number(start[1])
+      else if (l.startsWith('+') && !l.startsWith('+++')) added.push(line++)
+      else if (l.startsWith(' ')) line++
+    }
+    expect(added).toEqual(expect.arrayContaining(warns.lines))
+  }
+})
 it('knows the right cause of every bug', () => expect(BUGS.filter(b => !b.cause)).toEqual([]))

@@ -82,10 +82,15 @@ export interface OutgoingEvent {
 }
 /** One attempt at a background job, linked to the request that started it. */
 export interface JobEvent { type: 'job'; request: number | null; name: string; failed: boolean; durationMs: number; /** Where it was queued. */ location?: string | null }
+/** Which parts of the app's own files ran during a replay. Inner ranges count more than outer ones. */
+export interface CoverageEvent {
+  type: 'coverage'
+  files: { /** Relative to the app's folder. */ file: string; url: string; ranges: { start: number; end: number; ran: boolean; name?: string }[] }[]
+}
 /** Last event of a clean recording. If it is missing or `events` is wrong, something was lost. */
 export interface EndEvent { type: 'end'; events: number }
 
-export type AgentEvent = ListeningEvent | RequestEvent | ResponseEvent | QueryEvent | OutgoingEvent | JobEvent | EndEvent
+export type AgentEvent = ListeningEvent | RequestEvent | ResponseEvent | QueryEvent | OutgoingEvent | JobEvent | CoverageEvent | EndEvent
 
 export interface RecordingMeta {
   version: number

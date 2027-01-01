@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { type Exchange, formatTag, IDLE_HEADER, type OutgoingEvent, REQUEST_HEADER, readEvents, toExchanges } from '@rehearse/protocol'
+import { type CoverageEvent, type Exchange, formatTag, IDLE_HEADER, type OutgoingEvent, REQUEST_HEADER, readEvents, toExchanges } from '@rehearse/protocol'
 import { App, agentEnv } from './app.ts'
 import { type Sandbox, sandboxArgs } from './container.ts'
 import { IdMap, type Outgoing, type Reply, type Swap } from './ids.ts'
@@ -33,6 +33,9 @@ export interface Run {
   /** Jobs and other work that did not finish in time, by request. */
   unfinished: Map<number, string[]>
   background: OutgoingEvent[]
+  /** Null when the app could not tell which of its code ran. */
+  coverage: CoverageEvent | null
+  cwd: string
   /** Still running, so its contents can be compared. The caller stops it. */
   db: ReplayDatabase
 }
@@ -136,6 +139,7 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
     return {
       exchanges: new Map(toExchanges(complete).map(e => [e.request.request, e])), stoppedAt, ids, swaps, unfinished, db,
       background: events.filter(e => e.type === 'outgoing' && e.request === null) as OutgoingEvent[],
+      coverage: events.find(e => e.type === 'coverage') ?? null, cwd: side.cwd,
     }
   } catch (error) {
     await db.stop()

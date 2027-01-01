@@ -11,7 +11,7 @@ import { loadRecording } from '../packages/engine/src/index.ts'
 import { Results } from '../packages/results/src/index.ts'
 import { createShop } from '../tests/fixture.ts'
 import { startOutside } from '../tests/outside.ts'
-import { BUGS, type Case, type ExpectedCause, REFACTORS } from './cases.ts'
+import { BUGS, type Case, type ExpectedCause, type ExpectedWarning, REFACTORS, WARNINGS } from './cases.ts'
 import { sendShopperTraffic } from './traffic/shoppers.ts'
 
 const { values } = parseArgs({ options: {
@@ -19,9 +19,9 @@ const { values } = parseArgs({ options: {
   'held-out': { type: 'boolean', default: false }, only: { type: 'string' },
 } })
 const wanted = (c: Case) => (values['held-out'] || !c.heldOut) && (!values.only || values.only.split(',').some(o => c.file.startsWith(o)))
-const bugs = BUGS.filter(wanted), refactors = REFACTORS.filter(wanted)
+const bugs = BUGS.filter(wanted), refactors = REFACTORS.filter(wanted), warnings = WARNINGS.filter(wanted)
 
-interface Result { kind: 'unchanged' | 'refactor' | 'bug'; name: string; heldOut: boolean; ok: boolean; cause: boolean | null; exitCode: number; seconds: number; output: string }
+interface Result { kind: 'unchanged' | 'refactor' | 'bug' | 'warning'; name: string; heldOut: boolean; ok: boolean; cause: boolean | null; exitCode: number; seconds: number; output: string }
 const results: Result[] = []
 
 /** The finding that affects the most must show the right cause. One further down does not count. */
@@ -39,6 +39,21 @@ function rightCause(dir: string, branch: string, { kind, shows, file }: Expected
   }
 }
 
+/** With nothing expected, any warning is a false alarm. */
+function rightWarning(dir: string, branch: string, expected?: ExpectedWarning): boolean {
+  const results = new Results(path.join(dir, '.rehearse/results.db'), { readOnly: true })
+  try {
+    const run = results.rehearsals({ limit: 500, offset: 0 }).items.find(r => r.candidate === branch)
+    const { coverage, extraQueries = [] } = (run && results.rehearsal(run.id)?.summary) ?? {}
+    if (!coverage || coverage.notLoaded.length || coverage.notChecked.length) return false
+    if (!expected) return !coverage.notRun.length && !extraQueries.length
+    if (expected.kind === 'extra-queries') return !coverage.notRun.length && extraQueries.length === 1 && extraQueries.every(q => q.route === expected.route && expected.shows.test(q.query) && q.location?.startsWith(`${expected.file}:`))
+    return !extraQueries.length && coverage.notRun.every(r => r.file === expected.file) && expected.lines.every(l => coverage.notRun.some(r => r.from <= l && l <= r.to))
+  } finally {
+    results.close()
+  }
+}
+
 /** One bug should give one finding. The report shows at most 10. */
 const findings = (output: string) => {
   const [all, unknown] = [/^Finding \d+: /gm, /^Finding \d+: cause unknown/gm].map(r => output.match(r)?.length ?? 0)
@@ -48,7 +63,7 @@ const findings = (output: string) => {
 const outside = await startOutside()
 const shop = await createShop(outside.env)
 try {
-  for (const [folder, cases] of [['bugs', bugs], ['refactors', refactors]] as const) {
+  for (const [folder, cases] of [['bugs', bugs], ['refactors', refactors], ['warnings', warnings]] as const) {
     for (const c of cases) shop.branch(`${folder}-${c.file}`, () => shop.applyPatch(`bench/${folder}/${c.file}.patch`))
   }
   let sent = 0
@@ -56,13 +71,14 @@ try {
   if (recorded.code !== 0) throw new Error(recorded.output)
   const { exchanges } = loadRecording(path.join(shop.dir, '.rehearse/recordings/trust'))
   // A bug that the traffic never reaches would test the traffic, not Rehearse.
-  const unreached = [...bugs, ...refactors].filter(c => !c.reached(exchanges))
-  if (unreached.length) throw new Error(`the traffic does not reach: ${unreached.map(c => c.file).join(', ')}`)
-  console.log(`Recorded ${sent} requests, which reach all ${bugs.length} bugs and ${refactors.length} refactors.\n`)
+  const unreached = [...bugs, ...refactors, ...warnings].filter(c => !c.reached(exchanges))
+  if (unreached.length) throw new Error(`the traffic does not suit: ${unreached.map(c => c.file).join(', ')}`)
+  console.log(`Recorded ${sent} requests, which reach all ${bugs.length} bugs and ${refactors.length} refactors. ${warnings.length} more changes need a warning.\n`)
 
   const jobs: [Result['kind'], string, string, boolean][] = [
     ...(values.only ? [] : Array.from({ length: Number(values.repeat) }, (_, i) => ['unchanged', `Unchanged code, run ${i + 1}`, 'main', false] as [Result['kind'], string, string, boolean])),
     ...refactors.map(c => ['refactor', c.name, `refactors-${c.file}`, false] as [Result['kind'], string, string, boolean]),
+    ...warnings.map(c => ['warning', c.name, `warnings-${c.file}`, c.heldOut === true] as [Result['kind'], string, string, boolean]),
     ...bugs.map(c => ['bug', c.name, `bugs-${c.file}`, c.heldOut === true] as [Result['kind'], string, string, boolean]),
   ]
   await Promise.all(Array.from({ length: Number(values['at-once']) }, async () => {
@@ -72,7 +88,7 @@ try {
       const { code, output } = await shop.run('--recording', 'trust', '--base', 'main', '--candidate', branch, '--migrate', 'node src/migrate.ts')
       const expected = kind === 'bug' ? bugs.find(b => `bugs-${b.file}` === branch)?.cause : undefined
       const cause = expected && code === 1 ? rightCause(shop.dir, branch, expected) : null
-      const result = { kind, name, heldOut, ok: code === (kind === 'bug' ? 1 : 0), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
+      const result = { kind, name, heldOut, ok: kind === 'bug' ? code === 1 : code === 0 && rightWarning(shop.dir, branch, warnings.find(w => `warnings-${w.file}` === branch)?.warns), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
       results.push(result)
       console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : `${cause ? ', right cause' : ', WRONG CAUSE'}, ${findings(output)}`}${heldOut ? ', set aside' : ''}`)
       if (cause === false && !heldOut) console.log(output.split('\n\n#')[0]?.trim().replace(/^/gm, '         '))
@@ -85,7 +101,7 @@ try {
 }
 
 const count = (kind: Result['kind']) => { const all = results.filter(r => r.kind === kind); return `${all.filter(r => r.ok).length} of ${all.length}` }
-console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nBugs caught: ${count('bug')}\nBugs with the right cause: ${results.filter(r => r.cause).length} of ${bugs.length}`)
+console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nRight warnings: ${count('warning')}\nBugs caught: ${count('bug')}\nBugs with the right cause: ${results.filter(r => r.cause).length} of ${bugs.length}`)
 const file = path.resolve('.rehearse/bench/trust.json')
 mkdirSync(path.dirname(file), { recursive: true })
 writeFileSync(file, JSON.stringify(results.map(r => (r.heldOut ? { ...r, output: 'not kept, so that it is never tuned to' } : r)), null, 2))

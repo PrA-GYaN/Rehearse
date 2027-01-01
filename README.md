@@ -71,6 +71,13 @@ Rehearse lines up the queries and outgoing calls that both versions made for a r
 
 Differences with the same cause are one finding. Requests that fail only because an earlier one did are listed with that one.
 
+## When "nothing changed" is not enough
+
+Two warnings appear even when every answer was the same. They don't change the exit code.
+
+- **Changed lines that never ran.** No recorded request reached them, so the rehearsal says nothing about them. Rehearse also lists changed files that the app never loaded.
+- **Extra queries.** A request now runs the same query at least three times, and at least twice as often as before, such as one query for every row of a list.
+
 ## The report
 
 `rehearse open` shows saved rehearsals in your browser. From the summary you can go to a finding, to its simplest example, and to both versions side by side: every query and call, with the first difference marked, and the two answers. Each page has its own link.
@@ -101,7 +108,7 @@ A login can't be replayed without its password, so recordings hold secrets. They
 
 ## How it is tested
 
-`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug, and that the first finding shows the right cause, which was written down before Rehearse could look for causes.
+`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. `bench/warnings` holds 4 changes that give the same answers but need a warning, 2 of them set aside. Unchanged code and harmless changes must give no warning at all. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug, and that the first finding shows the right cause, which was written down before Rehearse could look for causes.
 
 ## Current limits
 
@@ -113,4 +120,5 @@ A login can't be replayed without its password, so recordings hold secrets. They
 - Start `rehearse run` with the same environment variables as the recording, such as service addresses.
 - Outgoing calls are recorded when made with `fetch`, `http` or `https`. Other connections are blocked during a replay, but not answered.
 - Only the first attempt of a failing job is replayed, and job queues other than `pg-boss` are not waited for.
+- Lines can only be checked when Node runs your source files directly. Code that was compiled or bundled first is listed as not checked.
 - Both versions use the packages installed in your working folder, so changed dependencies are not tested.
