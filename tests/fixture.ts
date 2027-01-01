@@ -57,9 +57,10 @@ export async function createShop(services: Record<string, string> = {}) {
       try { await traffic(`http://127.0.0.1:${port}`) } finally { child.kill('SIGINT') }
       return { code: await exit, output }
     },
-    run: (...args: string[]) =>
+    run(...args: string[]) { return this.runWith({}, ...args) },
+    runWith: (env: Record<string, string>, ...args: string[]) =>
       new Promise<{ code: number; output: string }>(resolve => {
-        execFile(process.execPath, [cli, 'run', ...args], { cwd: dir, env: { ...cleanEnv, ...services, TMPDIR: temp } }, (error, stdout, stderr) =>
+        execFile(process.execPath, [cli, 'run', ...args], { cwd: dir, env: { ...cleanEnv, ...services, TMPDIR: temp, ...env } }, (error, stdout, stderr) =>
           resolve({ code: error ? Number(error.code) : 0, output: stdout + stderr }))
       }),
     async destroy() {

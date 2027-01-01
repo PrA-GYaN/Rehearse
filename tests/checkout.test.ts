@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { expectedRoundingChanges, sendSmokeTraffic } from '../bench/traffic/smoke.ts'
 import { loadRecording } from '../packages/engine/src/index.ts'
 import { createShop } from './fixture.ts'
+import { startGitHub } from './github.ts'
 
 let shop: Awaited<ReturnType<typeof createShop>>
 const edit = (file: string, from: string, to: string) => (dir: string) => {
@@ -58,6 +59,25 @@ describe.concurrent('rehearsal', () => {
     expect(output.match(/^ {2}orders #\d+\.total_cents: /gm)).toHaveLength(expectedRoundingChanges.length)
     expect(output).toMatch(/\$\.total_cents: \d+ -> \d+/)
     expect(code).toBe(1)
+  })
+  it('puts the causes on the pull request, and replaces them after the next push', async () => {
+    const github = await startGitHub()
+    try {
+      const comment = (candidate: string) => shop.runWith(github.env, '--recording', 'checkout', '--base', 'main', '--candidate', candidate, '--comment')
+      const first = await comment('rounding')
+      expect(first.output).toContain('The comment on pull request 7 was added.')
+      expect(first.code).toBe(1)
+      const [posted] = github.comments
+      expect(posted?.body).toContain(`### Rehearse: ${expectedRoundingChanges.length} of 50 requests changed`)
+      expect(posted?.body).toMatch(/saved other values at src\/app\.ts:\d+/)
+      expect(posted?.body).toContain('`$.total_cents`: changed')
+      const values = [...first.output.matchAll(/total_cents: (\d+) -> (\d+)/g)].flatMap(m => [m[1], m[2]])
+      expect(values.length).toBeGreaterThan(0)
+      for (const v of values) expect(posted?.body).not.toContain(v)
+      expect((await comment('main')).code).toBe(0)
+      expect(github.comments).toHaveLength(1)
+      expect(github.comments[0]?.body).toContain('### Rehearse: no differences in 50 requests')
+    } finally { github.close() }
   })
   it('reports a crash in the new version as a difference', async () => {
     const { code, output } = await compare('crash')
