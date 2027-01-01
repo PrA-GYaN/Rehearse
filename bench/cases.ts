@@ -12,7 +12,14 @@ export interface Case {
   reached: (recording: Exchange[]) => boolean
   /** The right answer to "why did this change?". Written before Rehearse could look for causes. */
   cause?: ExpectedCause
+  /** The right warning about a change that gives the same answers. Written before Rehearse could warn. */
+  warns?: ExpectedWarning
 }
+export type ExpectedWarning =
+  /** A query that one request now repeats. */
+  | { kind: 'extra-queries'; route: string; shows: RegExp; file: string }
+  /** Changed lines that no request reached. All of these must be named, as they are numbered in the new version. */
+  | { kind: 'not-run'; file: string; lines: number[] }
 export interface ExpectedCause {
   kind: 'different-data' | 'different-query' | 'missing-or-extra' | 'different-result'
   /** Must be in the query, call or job that is shown, or be `migration`. */
@@ -82,4 +89,25 @@ export const REFACTORS: Case[] = [
   { name: 'Session looked up in two queries', file: '03-session-in-two-queries', reached: any(to('GET', /^\/me$/)) },
   { name: 'Two queries at the same time', file: '04-queries-at-the-same-time', reached: any(page) },
   { name: 'New index and a subquery', file: '05-new-index', reached: any(summary) },
+]
+
+/** The answers stay the same, so these are not bugs, but the user should be told. */
+export const WARNINGS: Case[] = [
+  {
+    name: 'One query for every item in a cart', file: '01-query-per-cart-line', reached: any(e => to('GET', /^\/carts\/\d+$/)(e) && got(e).items.length >= 3),
+    warns: { kind: 'extra-queries', route: 'GET /carts/*', shows: /select name, price_cents from products/, file: 'src/app.ts' },
+  },
+  {
+    name: 'One query for every item in an order', file: '02-query-per-order-line', heldOut: true, reached: any(e => order(e) && got(e).items.length >= 3),
+    warns: { kind: 'extra-queries', route: 'GET /orders/*', shows: /select name from products/, file: 'src/orders.ts' },
+  },
+  // Here the traffic must not reach the change.
+  {
+    name: 'Changed error path that never ran', file: '03-error-path-not-run', reached: all => !all.some(e => /\/checkout$/.test(e.request.url) && e.response.status >= 500),
+    warns: { kind: 'not-run', file: 'src/app.ts', lines: [90] },
+  },
+  {
+    name: 'New route that nobody used', file: '04-new-route-not-run', heldOut: true, reached: all => !all.some(e => e.request.url.endsWith('/label')),
+    warns: { kind: 'not-run', file: 'src/orders.ts', lines: [15, 54, 55, 56] },
+  },
 ]

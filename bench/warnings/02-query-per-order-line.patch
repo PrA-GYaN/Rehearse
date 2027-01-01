@@ -1,0 +1,20 @@
+diff --git a/src/orders.ts b/src/orders.ts
+index c2c6352..7eb9f31 100644
+--- a/src/orders.ts
++++ b/src/orders.ts
+@@ -27,9 +27,12 @@ export function addOrderRoutes(app: Express, db: pg.Pool) {
+     const { rows } = await db.query('select * from orders where id = $1 and account_id = $2', [req.params.id, account.id])
+     if (!rows[0]) return void res.status(404).json({ error: 'order not found' })
+     const items = await db.query(
+-      `select i.product_id, p.name, i.quantity, i.price_cents from order_items i join products p on p.id = i.product_id
+-       where i.order_id = $1 order by i.product_id`, [rows[0].id])
+-    res.json({ ...rows[0], delivery: deliveryDate(rows[0].created_at), items: items.rows })
++      'select product_id, quantity, price_cents from order_items where order_id = $1 order by product_id', [rows[0].id])
++    const named = await Promise.all(items.rows.map(async ({ product_id, ...rest }) => {
++      const { name } = (await db.query('select name from products where id = $1', [product_id])).rows[0]
++      return { product_id, name, ...rest }
++    }))
++    res.json({ ...rows[0], delivery: deliveryDate(rows[0].created_at), items: named })
+   })
+ 
+   app.post('/orders/:id/cancel', async (req, res) => {

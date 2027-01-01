@@ -1,0 +1,18 @@
+diff --git a/src/app.ts b/src/app.ts
+index 566d887..f2494ad 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -56,7 +56,12 @@ export function createApp(db: pg.Pool, boss: PgBoss | null = null) {
+   })
+ 
+   app.get('/carts/:id', async (req, res) => {
+-    const { rows } = await db.query(CART_LINES, [req.params.id])
++    const { rows: lines } = await db.query('select product_id, quantity from cart_items where cart_id = $1 order by product_id', [req.params.id])
++    const rows = []
++    for (const { product_id, quantity } of lines) {
++      const product = await db.query('select name, price_cents from products where id = $1', [product_id])
++      rows.push({ product_id, ...product.rows[0], quantity })
++    }
+     res.json({ items: rows, total_cents: total(rows, 0) })
+   })
+ 
