@@ -10,6 +10,7 @@ import { createRequire } from 'node:module'
 import net from 'node:net'
 import path from 'node:path'
 import { type AgentEvent, encodeBody, IDLE_HEADER, MAX_ROWS, parseTag, REQUEST_HEADER, sealLine } from '@rehearse/protocol'
+import { startCoverage } from './coverage.ts'
 import { Jobs } from './jobs.ts'
 import { patchOutgoing } from './outgoing.ts'
 import { installClock, installRandomness, Randomness, replayKey, setClock } from './replay.ts'
@@ -35,7 +36,8 @@ if (file) install(file)
 function install(file: string) {
   const key = replaying ? replayKey(process.env) : null
   const als = new AsyncLocalStorage<Context>()
-  const writer = createWriter(file)
+  const coverage = key ? startCoverage() : null
+  const writer = createWriter(file, () => coverage?.() ?? null)
   if (key) {
     if (process.env.REHEARSE_CLOCK) setClock(Number(process.env.REHEARSE_CLOCK))
     installClock()
@@ -93,7 +95,8 @@ const STOP_LIMIT_MS = 30_000
 
 type Writer = ReturnType<typeof createWriter>
 
-function createWriter(file: string) {
+/** `last` gives one more event when the app stops. */
+function createWriter(file: string, last: () => AgentEvent | null) {
   let fd: number | null = null
   let buffer: string[] = []
   let scheduled = false
@@ -121,6 +124,8 @@ function createWriter(file: string) {
   }
   process.on('exit', () => {
     if (fd === null) return
+    const event = last()
+    if (event) write(event)
     write({ type: 'end', events: count })
     flush()
     closeSync(fd)

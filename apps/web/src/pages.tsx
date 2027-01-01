@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { type Difference, type Filters, type Finding, type Ignored, type Rehearsal, type Request, type RequestPage as RequestData, useApi } from './api.ts'
 import { Change, KINDS, Loading, LongList, number, Problem, plural, useSettled, useRehearsal, useTitle, Where } from './parts.tsx'
 import { SideBySide } from './side-by-side.tsx'
+import { Warnings } from './warnings.tsx'
 
 type Page<T> = { total: number; items: T[] }
 const when = (iso: string) => new Date(iso).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })
@@ -60,6 +61,7 @@ export function SummaryPage() {
         <div><dt>Database differences</dt><dd>{s?.databaseCompared ? number(s.databaseDifferences) : 'Not compared'}</dd></div>
         <div><dt>Old version repeated the recording</dt><dd>{percent}%</dd></div>
       </dl>
+      {s && <Warnings rehearsal={r.id} summary={s} />}
       <section aria-labelledby="findings">
         <h2 id="findings">Findings</h2>
         {r.findingCount > 0 && (
@@ -169,7 +171,7 @@ export function RequestPage() {
   return (
     <>
       <h1 className="request"><small>Request {q.no}</small> {q.method} {q.url}</h1>
-      {!q.changed ? <p>Both versions gave the same answer.{q.details ? ' It is kept here because it is part of the cause of a finding.' : ' Details are only kept for requests that changed.'}</p> : (
+      {!q.changed ? <p>Both versions gave the same answer.{q.details ? ' Its steps are kept because a finding or a warning refers to it.' : ' Details are only kept for requests that changed.'}</p> : (
         <section aria-labelledby="why">
           <h2 id="why">{q.knockOn ? 'Why it failed' : 'Why it changed'}</h2>
           {q.knockOn && <p>It uses something that an earlier request should have created, but that one failed.</p>}

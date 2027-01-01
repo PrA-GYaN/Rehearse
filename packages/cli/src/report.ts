@@ -1,4 +1,4 @@
-import { DATABASE, type Difference, type Finding, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
+import { type Coverage, DATABASE, type Difference, type ExtraQueries, type Finding, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
 
 const SHOWN = 10
 const show = (v: unknown) => {
@@ -29,7 +29,23 @@ function describe({ cause, requests, knockOn, example, changes }: Finding, i: nu
   ]
 }
 
-export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable, findings }: Rehearsal): string {
+const more = (n: number) => (n > 0 ? [`- and ${n} more`] : [])
+function describeCoverage(c: Coverage | null): string[] {
+  if (!c) return ['', 'Which of the changed lines ran could not be measured.']
+  const missed = c.notRun.reduce((n, r) => n + r.lines, 0)
+  return [
+    ...(missed ? ['', `WARNING: ${missed} of ${plural(c.changed, 'changed line')} never ran, so this rehearsal says nothing about ${missed === 1 ? 'it' : 'them'}:`,
+      ...c.notRun.slice(0, SHOWN).map(r => `- ${r.file}:${r.from}${r.to > r.from ? `-${r.to}` : ''}${r.name ? ` in ${r.name}` : ''}${r.version === 'base' ? ' (removed)' : ''}`), ...more(c.notRun.length - SHOWN)] : []),
+    ...(c.notLoaded.length ? ['', 'WARNING: the app never loaded these changed files, so they were not tested:', ...c.notLoaded.slice(0, SHOWN).map(f => `- ${f}`), ...more(c.notLoaded.length - SHOWN)] : []),
+    ...(c.notChecked.length ? ['', 'Compiled or bundled before they ran, so their changed lines could not be checked:', ...c.notChecked.slice(0, SHOWN).map(f => `- ${f}`), ...more(c.notChecked.length - SHOWN)] : []),
+  ]
+}
+const describeExtra = (q: ExtraQueries) => [
+  '', `WARNING: ${q.route} now makes up to ${q.total} queries instead of ${q.totalBefore} (${plural(q.requests, 'request')}).`,
+  `This one ran ${q.times} times in request #${q.example}${q.location ? `, at ${q.location}` : ''}: ${q.query.length > 160 ? `${q.query.slice(0, 157)}...` : q.query}`,
+]
+
+export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable, findings, coverage, extraQueries }: Rehearsal): string {
   const changed = results.filter(r => r.differences.length)
   const ignored = new Map<string, number>()
   for (const { route, ignored: found } of [...results, { route: DATABASE, ignored: database?.ignored ?? [] }]) {
@@ -47,6 +63,8 @@ export function formatReport({ total, results, candidateStopped, fidelity, datab
     out.push('')
   }
   out.push(`${results.length} of ${total} requests replayed. ${results.length - changed.length} matched, ${changed.length} changed.`)
+  if (!candidateStopped) out.push(...describeCoverage(coverage))
+  out.push(...extraQueries.slice(0, SHOWN).flatMap(describeExtra))
   out.push(...findings.slice(0, SHOWN).flatMap(describe))
   if (findings.length > SHOWN) out.push('', `... and ${findings.length - SHOWN} more findings`)
   for (const r of changed.slice(0, SHOWN)) {

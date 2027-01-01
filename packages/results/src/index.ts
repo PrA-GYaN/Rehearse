@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import { type Cause, type Change, DATABASE, type Difference, fieldOf, isReliable, type Rehearsal, type RequestDetails } from '@rehearse/engine'
+import { type Cause, type Change, type Coverage, DATABASE, type Difference, type ExtraQueries, fieldOf, isReliable, type Rehearsal, type RequestDetails } from '@rehearse/engine'
 
 const VERSION = 2
 const SCHEMA = `
@@ -35,7 +35,7 @@ export interface RehearsalRow {
   id: number; recording: string; base: string; candidate: string; status: 'running' | 'done' | 'failed'; error: string | null
   startedAt: string; finishedAt: string | null; total: number | null; replayed: number | null; changed: number | null; fidelity: number | null; reliable: boolean | null
 }
-export interface Summary { schemaChanges: string[]; databaseCompared: boolean; databaseDifferences: number; unfinished: number; unstable: string[] | null; candidateStopped: Rehearsal['candidateStopped'] }
+export interface Summary { schemaChanges: string[]; databaseCompared: boolean; databaseDifferences: number; unfinished: number; unstable: string[] | null; candidateStopped: Rehearsal['candidateStopped']; /** Missing in results from before this was measured. */ coverage?: Coverage | null; extraQueries?: ExtraQueries[] }
 export interface FindingRow { id: number; kind: Cause['kind']; cause: Cause; example: number | null; requestCount: number; knockOnCount: number; changes: Change[] }
 export interface RequestRow { no: number; method: string; url: string; route: string; changed: boolean; findingId: number | null; knockOn: boolean }
 export interface Page<T> { total: number; items: T[] }
@@ -117,7 +117,7 @@ export class Results {
       for (const i of r.database?.ignored ?? []) addIgnored.run(id, DATABASE, fieldOf(i.path), i.reason)
       const summary: Summary = {
         schemaChanges: r.database?.schemaChanges ?? [], databaseCompared: r.database !== null, databaseDifferences: r.database?.differences.length ?? 0,
-        unfinished: r.unfinished, unstable: r.unstable, candidateStopped: r.candidateStopped,
+        unfinished: r.unfinished, unstable: r.unstable, candidateStopped: r.candidateStopped, coverage: r.coverage, extraQueries: r.extraQueries,
       }
       this.#db.prepare(`update rehearsals set status = 'done', finished_at = ?, total = ?, replayed = ?, changed = ?, fidelity = ?, reliable = ?, summary = ? where id = ?`).run(
         new Date().toISOString(), r.total, r.results.length, r.results.filter(x => x.differences.length).length, r.fidelity.matched / r.fidelity.total, Number(isReliable(r.fidelity)), JSON.stringify(summary), id)

@@ -4,8 +4,10 @@ import path from 'node:path'
 import { type Exchange, FORMAT_VERSION, type OutgoingEvent, readEvents, type RecordingMeta, recordingFiles, toExchanges } from '@rehearse/protocol'
 import { Causes, type Finding, group, type Place } from './cause.ts'
 import { type Comparison, compareCalls, compareJobs, compareResponses, type Difference, newTokens, type SameValue } from './compare.ts'
+import { type Coverage, findCoverage } from './coverage.ts'
 import { compareDatabases, type DatabaseComparison } from './database.ts'
 import { detailsOf, type RequestDetails } from './details.ts'
+import { type ExtraQueries, findExtraQueries } from './extra-queries.ts'
 import { type IdMap, isOpaque, urlPattern } from './ids.ts'
 import { openRecordingKey } from './key.ts'
 import { findKnockOns } from './knock-on.ts'
@@ -16,9 +18,11 @@ import { Secrets } from './secrets.ts'
 export * from './app.ts'
 export * from './cause.ts'
 export * from './compare.ts'
+export type { Coverage, NotRun } from './coverage.ts'
 export * from './database.ts'
 export type { RequestDetails, SideDetails, StepDetails, StepSide } from './details.ts'
 export { removeAll } from './docker.ts'
+export type { ExtraQueries } from './extra-queries.ts'
 export * from './ids.ts'
 export { newRecordingKey } from './key.ts'
 export * from './postgres.ts'
@@ -47,7 +51,11 @@ export interface Rehearsal {
   unstable: string[] | null
   /** Differences that appear to share one cause, with the most affected requests first. */
   findings: Finding[]
-  /** Both sides of every request that changed or is named in a cause. */
+  /** Changed code that no request reached. Null when that could not be measured. */
+  coverage: Coverage | null
+  /** Queries that a request now repeats, also when its answer is the same. */
+  extraQueries: ExtraQueries[]
+  /** Both sides of every request that changed, or is named in a cause or a warning. */
   details: Map<number, RequestDetails>
 }
 
@@ -107,7 +115,9 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
     if (b.status !== 'fulfilled') throw new Error(`candidate failed: ${b.reason?.message}`, { cause: b.reason })
     const rules = new Rules(config)
     const result = await compareRuns(exchanges, a.value, b.value, rules, secrets)
-    const finish = (r: Compared) => hide({ ...r, ...explain(exchanges, a.value, b.value, r, secrets, Boolean(options.migrate)) }, secrets)
+    // After a crash, later requests never ran, so nothing can be said about what they would have reached.
+    const coverage = b.value.stoppedAt ? null : await findCoverage(a.value, b.value)
+    const finish = (r: Compared) => hide({ ...r, coverage, ...explain(exchanges, a.value, b.value, r, secrets, Boolean(options.migrate)) }, secrets)
     if (!hasDifferences(result) && !result.fidelity.mismatches.length) return finish(result)
 
     // Replay base again. What changes without a change in the code is noise.
@@ -127,7 +137,7 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
   }
 }
 
-type Compared = Omit<Rehearsal, 'findings' | 'details'>
+type Compared = Omit<Rehearsal, 'findings' | 'details' | 'coverage' | 'extraQueries'>
 export const hasDifferences = (r: Compared) => r.candidateStopped !== null || r.results.some(x => x.differences.length > 0)
   || r.background.length > 0 || (r.database?.differences.length ?? 0) > 0
 
@@ -137,12 +147,13 @@ const sameStep = (base: IdMap, candidate: IdMap): SameValue => {
   return (a, b, field) => same(a, b, field) ?? (isOpaque(a) && isOpaque(b) && base.recordedToken(a) === undefined && candidate.recordedToken(b) === undefined ? 'random values' : null)
 }
 
-function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, secrets: Secrets, migrated: boolean): Pick<Rehearsal, 'findings' | 'details'> {
-  if (!hasDifferences(r)) return { findings: [], details: new Map() }
-  const answered = exchanges.flatMap(({ request: { request } }) => {
+function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, secrets: Secrets, migrated: boolean): Pick<Rehearsal, 'findings' | 'details' | 'extraQueries'> {
+  const answered = exchanges.flatMap(({ request: { request, method, url } }) => {
     const [x, y] = [base.exchanges.get(request), candidate.exchanges.get(request)]
-    return x && y ? [{ request, base: x, candidate: y }] : []
+    return x && y ? [{ request, route: routeOf(method, url), base: x, candidate: y }] : []
   })
+  const extraQueries = findExtraQueries(answered)
+  if (!hasDifferences(r) && !extraQueries.length) return { findings: [], details: new Map(), extraQueries }
   const causes = new Causes(answered, sameStep(base.ids, candidate.ids), migrated)
   const changed = new Set(r.results.filter(x => x.differences.length).map(x => x.request))
   const knockOns = findKnockOns(exchanges.map(recorded => {
@@ -150,8 +161,8 @@ function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, 
     return { recorded, status: candidate.exchanges.get(request)?.response.status ?? null, baseStatus: base.exchanges.get(request)?.response.status ?? 0, changed: changed.has(request) }
   }))
   const findings = group({ results: r.results, database: r.database?.differences ?? [], background: r.background, causes, knockOns, fieldOf })
-  const shown = new Set([...changed, ...findings.flatMap(f => [f.cause.at?.request, f.cause.after?.request])])
-  return { findings, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, causes.stepsOf(a.request), secrets)])) }
+  const shown = new Set([...changed, ...findings.flatMap(f => [f.cause.at?.request, f.cause.after?.request]), ...extraQueries.map(q => q.example)])
+  return { findings, extraQueries, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, causes.stepsOf(a.request), secrets)])) }
 }
 
 function applyRules(r: Compared, rules: Rules): Compared {
@@ -175,6 +186,7 @@ function hide(r: Rehearsal, secrets: Secrets): Rehearsal {
     database: r.database && clean(r.database), background: r.background.map(d => secrets.difference(d)),
     candidateStopped: r.candidateStopped && { ...r.candidateStopped, reason: secrets.text(r.candidateStopped.reason) },
     unstable: r.unstable?.map(u => secrets.text(u)) ?? null,
+    extraQueries: r.extraQueries.map(q => ({ ...q, route: secrets.text(q.route), query: secrets.text(q.query) })),
   }
 }
 
