@@ -34,6 +34,7 @@ describe('the pull request summary', () => {
   it('only says that nothing differs when that can be trusted', () => {
     expect(formatSummary(clean, about)).toContain('### Rehearse: no differences in 20 requests')
     expect(formatSummary(clean, about)).toContain('All 4 changed lines that could be checked ran.')
+    expect(formatSummary({ ...clean, coverage: { changed: 0, notRun: [], notLoaded: [], notChecked: [] } }, about)).toContain('No JavaScript or TypeScript code of the app was changed.')
     const unreliable = formatSummary({ ...clean, fidelity: { matched: 1, total: 20, mismatches: [] } }, about)
     expect(unreliable).toContain('can’t be trusted')
     expect(unreliable).toContain('Only 5% of requests')

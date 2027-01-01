@@ -38,7 +38,8 @@ function describeCoverage(c: Coverage | null): string[] {
   const places = c.notRun.map(r => `${code(`${r.file}:${r.from}${r.to > r.from ? `-${r.to}` : ''}`)}${r.name ? ` in ${code(r.name)}` : ''}${r.version === 'base' ? ' (removed)' : ''}`)
   return [
     ...(missed ? ['', `**${missed} of ${plural(c.changed, 'changed line')} never ran**, so this says nothing about ${missed === 1 ? 'it' : 'them'}:`, '', ...list(places, 'place')]
-      : c.changed ? ['', `${c.changed === 1 ? 'The changed line' : `All ${c.changed} changed lines`} that could be checked ran.`] : []),
+      : c.changed ? ['', `${c.changed === 1 ? 'The changed line' : `All ${c.changed} changed lines`} that could be checked ran.`]
+      : c.notLoaded.length || c.notChecked.length ? [] : ['', 'No JavaScript or TypeScript code of the app was changed.']),
     ...(c.notLoaded.length ? ['', '**The app never loaded these changed files**, so they were not tested:', '', ...list(c.notLoaded.map(code), 'file')] : []),
     ...(c.notChecked.length ? ['', 'Compiled or bundled before they ran, so their changed lines could not be checked:', '', ...list(c.notChecked.map(code), 'file')] : []),
   ]
