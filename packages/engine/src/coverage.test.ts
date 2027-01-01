@@ -19,7 +19,7 @@ function version(name: string, files: Record<string, string>): { cwd: string; co
     writeFileSync(path.join(cwd, file), text)
   }
   const events = path.join(dir, `${name}.ndjson`)
-  execFileSync(process.execPath, ['--import', agentUrl, 'src/main.ts'], { cwd, env: { ...process.env, NODE_ENV: 'test', REHEARSE_EVENTS: events, REHEARSE_MODE: 'replay', REHEARSE_KEY: 'a'.repeat(32) } })
+  execFileSync(process.execPath, ['--import', agentUrl, 'src/main.ts'], { cwd, env: { ...process.env, NODE_ENV: 'test', REHEARSE_EVENTS: events, REHEARSE_MODE: 'replay', REHEARSE_COVERAGE: '1', REHEARSE_KEY: 'a'.repeat(32) } })
   return { cwd, coverage: readEvents(events).find(e => e.type === 'coverage') ?? null }
 }
 const main = `import http from 'node:http'
@@ -52,7 +52,7 @@ it('judges removed lines by the old version, and ignores layout', async () => {
   expect(await findCoverage(base, candidate)).toEqual({
     changed: 2, notLoaded: [], notChecked: [], notRun: [{ file: 'src/price.ts', from: 4, to: 4, lines: 1, version: 'base', name: 'price' }],
   })
-  expect(await findCoverage(base, base)).toEqual({ changed: 0, notRun: [], notLoaded: [], notChecked: [] })
+  expect(await findCoverage({ ...base, coverage: null }, { ...base, coverage: null })).toEqual({ changed: 0, notRun: [], notLoaded: [], notChecked: [] })
 })
 it('says so when the running code is not the file, or nothing was measured', async () => {
   const base = version('e', { 'src/main.ts': main, 'src/price.ts': price('  return n') })

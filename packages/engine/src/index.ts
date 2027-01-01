@@ -4,7 +4,7 @@ import path from 'node:path'
 import { type Exchange, FORMAT_VERSION, type OutgoingEvent, readEvents, type RecordingMeta, recordingFiles, toExchanges } from '@rehearse/protocol'
 import { Causes, type Finding, group, type Place } from './cause.ts'
 import { type Comparison, compareCalls, compareJobs, compareResponses, type Difference, newTokens, type SameValue } from './compare.ts'
-import { type Coverage, findCoverage } from './coverage.ts'
+import { type Coverage, changedSources, findCoverage } from './coverage.ts'
 import { compareDatabases, type DatabaseComparison } from './database.ts'
 import { detailsOf, type RequestDetails } from './details.ts'
 import { type ExtraQueries, findExtraQueries } from './extra-queries.ts'
@@ -110,7 +110,8 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
   }
   try {
     // allSettled, so a failure on one side never leaves the other side's containers behind
-    const [a, b] = await Promise.allSettled([start(base), start(candidate)])
+    const measure = changedSources(base.cwd, candidate.cwd).length > 0
+    const [a, b] = await Promise.allSettled([start({ ...base, measure }), start({ ...candidate, measure })])
     if (a.status !== 'fulfilled') throw new Error(`base failed: ${a.reason?.message}`, { cause: a.reason })
     if (b.status !== 'fulfilled') throw new Error(`candidate failed: ${b.reason?.message}`, { cause: b.reason })
     const rules = new Rules(config)

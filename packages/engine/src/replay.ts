@@ -9,7 +9,7 @@ import { IdMap, type Outgoing, type Reply, type Swap } from './ids.ts'
 import { fitsInMemory, ReplayDatabase } from './postgres.ts'
 import { Stub } from './stub.ts'
 
-export interface Side { name: string; cwd: string }
+export interface Side { name: string; cwd: string; /** Find out which of its code ran. */ measure?: boolean }
 export interface Plan {
   exchanges: Exchange[]
   /** Outgoing calls that no request started, such as those made while starting. */
@@ -101,6 +101,7 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
     const env = {
       ...agentEnv(eventsFile, 'replay'), DATABASE_URL: db.url, PORT: String(PORT),
       REHEARSE_KEY: key, REHEARSE_CLOCK: String(startAt), REHEARSE_GATE: gate, REHEARSE_STUB: stubSocket,
+      ...(side.measure ? { REHEARSE_COVERAGE: '1' } : {}),
     }
     const { name, args } = await sandboxArgs(sandbox, env, plan.command)
     const app = new App({ command: ['docker', ...args], container: name, cwd: side.cwd, eventsFile, mode: 'replay', env })
