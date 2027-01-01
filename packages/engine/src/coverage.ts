@@ -35,6 +35,7 @@ const diff = (a: string, b: string) => new Promise<Hunk[]>((resolve, reject) => 
 })
 
 type Script = CoverageEvent['files'][number]
+const scriptsOf = (coverage: CoverageEvent | null, file: string) => coverage?.files.filter(f => f.file === file) ?? []
 /** Brackets and comments don't run. */
 const hasCode = (line: string) => /[\w$'"`]/.test(line) && !/^\s*(\/\/|\/\*|\*)/.test(line)
 
@@ -61,15 +62,19 @@ export function linesRun(text: string, { url, ranges }: Script): { ran: boolean[
   return { ran, nameAt }
 }
 
+const read = (cwd: string, file: string) => { try { return readFileSync(path.join(cwd, file), 'utf8') } catch { return null } }
+/** Measuring makes a replay slower, so it is only done when there is something to measure. */
+export const changedSources = (base: string, candidate: string): string[] =>
+  [...new Set([...sources(base), ...sources(candidate)])].filter(f => read(base, f) !== read(candidate, f)).sort()
+
 export async function findCoverage(base: { cwd: string; coverage: CoverageEvent | null }, candidate: { cwd: string; coverage: CoverageEvent | null }): Promise<Coverage | null> {
-  if (!base.coverage || !candidate.coverage) return null
+  const files = changedSources(base.cwd, candidate.cwd)
+  if (files.length && (!base.coverage || !candidate.coverage)) return null
   const result: Coverage = { changed: 0, notRun: [], notLoaded: [], notChecked: [] }
-  const read = (cwd: string, file: string) => { try { return readFileSync(path.join(cwd, file), 'utf8') } catch { return null } }
-  for (const file of [...new Set([...sources(base.cwd), ...sources(candidate.cwd)])].sort()) {
+  for (const file of files) {
     const [old, now] = [read(base.cwd, file), read(candidate.cwd, file)]
-    if (old === now) continue
     const hunks = await diff(old === null ? '/dev/null' : path.join(base.cwd, file), now === null ? '/dev/null' : path.join(candidate.cwd, file))
-    const sides = { base: { text: old, scripts: base.coverage.files.filter(f => f.file === file) }, candidate: { text: now, scripts: candidate.coverage.files.filter(f => f.file === file) } }
+    const sides = { base: { text: old, scripts: scriptsOf(base.coverage, file) }, candidate: { text: now, scripts: scriptsOf(candidate.coverage, file) } }
     let [loaded, checked] = [true, true]
     for (const hunk of hunks) {
       // A replaced line is judged by its new version. Removed lines only exist in the old one.
