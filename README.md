@@ -35,6 +35,8 @@ rehearse record --name checkout --db postgres://localhost/shop -- node server.js
 # use the app, then press Ctrl+C
 rehearse run --recording checkout --base main --candidate my-branch
 rehearse open    # shows the results in your browser
+rehearse list    # your recordings, with their date, number of requests and size
+rehearse delete checkout   # shows what will be removed, and asks first
 ```
 
 Exit codes: `0` no differences, `1` differences found, `2` the rehearsal itself failed or can't be trusted.
@@ -84,6 +86,24 @@ Two warnings appear even when every answer was the same. They don't change the e
 
 Results are saved in `.rehearse/results.db`, a local file. The report only reads it, and only answers on your own computer.
 
+## On a pull request
+
+In GitHub Actions, add `--comment` to `rehearse run`. The pull request then gets one comment with the result, the causes and the changed lines that never ran, and every push updates it. If the rehearsal fails, the comment says so instead of keeping an older result.
+
+```yaml
+permissions: { contents: read, pull-requests: write }
+steps:
+  - uses: actions/checkout@v4
+    with: { fetch-depth: 2, persist-credentials: false }   # HEAD^1 is then the version that the pull request changes
+  # install, and record requests on the old version
+  - run: rehearse run --recording checkout --base HEAD^1 --candidate HEAD --comment
+    env: { GITHUB_TOKEN: '${{ github.token }}' }
+```
+
+[This repository's own workflow](.github/workflows/rehearse.yml) is a complete example.
+
+The comment names routes, fields, files and lines. It never shows recorded values, queries or the app's output, but the log of the run does, without the hidden ones. Pull requests from forks can't be commented on, because GitHub gives them no write access. Their summary is on the page of the run.
+
 ## What is ignored
 
 A tool that ignores too much finds nothing, so every report lists each ignored field, the reason and how often it happened.
@@ -112,7 +132,7 @@ A login can't be replayed without its password, so recordings hold secrets. They
 
 ## Current limits
 
-- **Use made-up data only.** Personal data, such as names and email addresses, is not masked in reports.
+- **Use made-up data only.** Personal data, such as names and email addresses, is not masked in reports or in the log. A pull request comment shows no values, but does show addresses such as `/users/jane`.
 - Requests that overlapped are replayed one after another, so bugs that need overlap are not found.
 - IDs are matched in JSON and form fields named like `id`, `cart_id` or `cartId`, in URLs, and in cookies. IDs inside other text are not.
 - The app must read `DATABASE_URL` and `PORT`, use PostgreSQL 17 or older through `pg`, and take all its requests from one process.

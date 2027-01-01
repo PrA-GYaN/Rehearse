@@ -1,0 +1,40 @@
+# Rehearses the demo shop on every pull request, and comments with the result.
+name: Rehearse
+on: pull_request
+permissions: { contents: read, pull-requests: write }
+concurrency: { group: 'rehearse-${{ github.event.pull_request.number }}', cancel-in-progress: true }
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: made-up, POSTGRES_DB: shop }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 20
+    env: { DATABASE_URL: 'postgres://postgres:made-up@127.0.0.1:5432/shop' }
+    steps:
+      # The pull request merged into its target. Its first parent, HEAD^1, is the target.
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2, persist-credentials: false }
+      - uses: pnpm/action-setup@v4
+        with: { version: 12 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Record visitors on the old version
+        run: |
+          git checkout HEAD^1 -- apps/demo-shop
+          cd apps/demo-shop
+          node src/migrate.ts
+          PORT=3000 node ../../packages/cli/src/main.ts record --name shoppers -- node src/server.ts &
+          recorder=$!
+          timeout 120 sh -c 'until curl -sf http://127.0.0.1:3000/products > /dev/null; do sleep 0.5; done'
+          node ../../bench/traffic/send.ts http://127.0.0.1:3000
+          kill -TERM $recorder
+          wait $recorder
+          git checkout HEAD -- .
+      - name: Compare both versions
+        run: node packages/cli/src/main.ts run --recording shoppers --base HEAD^1 --candidate HEAD --migrate "node src/migrate.ts" --comment
+        env: { GITHUB_TOKEN: '${{ github.token }}' }

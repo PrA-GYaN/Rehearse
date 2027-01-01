@@ -11,11 +11,11 @@ const line = (d: Difference) =>
   : d.kind === 'missing' ? `${d.path}: missing, was ${show(d.base)}`
   : `${d.path}: new, ${show(d.candidate)}`
 
-const TITLES: Record<Finding['cause']['kind'], string> = {
+export const TITLES: Record<Finding['cause']['kind'], string> = {
   'different-data': 'different data', 'different-query': 'different query', 'missing-or-extra': 'missing or extra step',
   'different-result': 'same data, different result', unknown: 'cause unknown',
 }
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
+export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 
 function describe({ cause, requests, knockOn, example, changes }: Finding, i: number): string[] {
   const reach = requests.length || knockOn.length ? plural(requests.length, 'request') : 'final database only'
