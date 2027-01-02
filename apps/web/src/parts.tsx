@@ -40,12 +40,18 @@ export const Change = ({ d }: { d: Difference }) => (
 
 export function Where({ cause }: { cause: Cause }) {
   const place = cause.at ?? cause.after
-  if (!place) return null
+  const line = cause.line
+  if (!place && !line) return null
   return (
     <dl className="where">
-      <div><dt>{cause.at ? 'First step that is different' : 'Last step that was the same'}</dt><dd><code>{place.what}</code></dd></div>
+      {line && <div><dt>First line that is different</dt><dd>
+        {line.candidate !== null ? <code>{line.file}:{line.candidate}</code> : <><code>{line.file}:{line.base}</code> in the old version</>}
+        {line.base === null ? ', which the old version does not have or run' : line.candidate === null ? ', which the new version does not have or run' : line.base !== line.candidate && `, line ${line.base} in the old version`}
+      </dd></div>}
+      {line?.values && <div><dt>Its value</dt><dd><Change d={{ path: line.name ?? 'value', kind: 'changed', ...line.values }} /></dd></div>}
+      {place && <><div><dt>{cause.at ? 'First step that is different' : 'Last step that was the same'}</dt><dd><code>{place.what}</code></dd></div>
       <div><dt>Line in the old version</dt><dd>{place.base ? <code>{place.base}</code> : 'Not there'}</dd></div>
-      <div><dt>Line in the new version</dt><dd>{place.candidate ? <code>{place.candidate}</code> : 'Not there'}</dd></div>
+      <div><dt>Line in the new version</dt><dd>{place.candidate ? <code>{place.candidate}</code> : 'Not there'}</dd></div></>}
     </dl>
   )
 }

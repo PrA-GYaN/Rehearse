@@ -9,7 +9,7 @@ const side = { status: 200, headers: {}, body: { a: 1 }, durationMs: 1 }
 const cause = (key: string) => ({ kind: 'different-query' as const, key, at: { request: 1, what: `select ${key}`, base: 'a.ts:1', candidate: 'a.ts:2' }, after: null, text: `about ${key}` })
 const changed = (p: string) => ({ path: p, kind: 'changed' as const, base: null, candidate: 2 })
 const rehearsal: Parameters<Results['finish']>[1] = {
-  total: 300, fidelity: { matched: 300, total: 300, mismatches: [] }, background: [], unfinished: 0, candidateStopped: null, unstable: [], coverage: null, extraQueries: [],
+  total: 300, fidelity: { matched: 300, total: 300, mismatches: [] }, background: [], unfinished: 0, candidateStopped: null, linesFailed: null, unstable: [], coverage: null, extraQueries: [],
   database: { differences: [changed('orders #1.total')], ignored: [{ path: 'orders #1.at', reason: 'time' }, { path: 'orders #2.at', reason: 'time' }], schemaChanges: ['table x added'] },
   results: Array.from({ length: 300 }, (_, i) => ({ request: i + 1, method: 'GET', url: `/orders/${i + 1}?q=100%`, route: 'GET /orders/*', swapped: 0, ignored: [], differences: i < 3 ? [changed('$.a'), { path: '$.b', kind: 'missing' as const, base: false }] : [] })),
   findings: [

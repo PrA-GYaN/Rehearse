@@ -87,10 +87,19 @@ export interface CoverageEvent {
   type: 'coverage'
   files: { /** Relative to the app's folder. */ file: string; url: string; ranges: { start: number; end: number; ran: boolean; name?: string }[] }[]
 }
+/** What the agent needs to note values: the wrapped code of each changed file, and the requests to do it for. */
+export interface TracePlan { requests: number[]; files: Record<string, { /** The code as it is on disk. */ text: string; code: string }> }
+/** The values that wrapped code had, in the order in which they were made. */
+export interface TraceEvent {
+  type: 'trace'
+  values: { /** Null while the app was starting. */ request: number | null; /** How many queries and calls the request had made before. */ step: number; site: number; value: unknown; /** False when part of the value was left out. */ exact: boolean }[]
+  /** Requests with too many values to keep them all. */
+  cut: (number | null)[]
+}
 /** Last event of a clean recording. If it is missing or `events` is wrong, something was lost. */
 export interface EndEvent { type: 'end'; events: number }
 
-export type AgentEvent = ListeningEvent | RequestEvent | ResponseEvent | QueryEvent | OutgoingEvent | JobEvent | CoverageEvent | EndEvent
+export type AgentEvent = ListeningEvent | RequestEvent | ResponseEvent | QueryEvent | OutgoingEvent | JobEvent | CoverageEvent | TraceEvent | EndEvent
 
 export interface RecordingMeta {
   version: number

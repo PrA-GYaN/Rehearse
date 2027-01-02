@@ -5,14 +5,14 @@ import { code, formatFailure, formatSummary, plain } from './summary.ts'
 const about = { recording: 'checkout', base: 'main', candidate: 'HEAD', commit: 'abcdef1234567', log: 'https://github.example/runs/42' }
 const clean: Rehearsal = {
   total: 20, results: [], fidelity: { matched: 20, total: 20, mismatches: [] }, database: { differences: [], ignored: [], schemaChanges: [] }, background: [], unfinished: 0,
-  candidateStopped: null, unstable: null, findings: [], coverage: { changed: 4, notRun: [], notLoaded: [], notChecked: [] }, extraQueries: [], details: new Map(),
+  candidateStopped: null, linesFailed: null, unstable: null, findings: [], coverage: { changed: 4, notRun: [], notLoaded: [], notChecked: [] }, extraQueries: [], details: new Map(),
 }
 const secretValue = 'jane@private.example'
 const place = { request: 3, what: `select * from accounts where email = '${secretValue}'`, base: 'src/a.ts:1', candidate: 'src/a.ts:2' }
 const changed: Rehearsal = {
   ...clean,
   results: [{ request: 3, method: 'GET', url: `/me?email=${secretValue}`, route: 'GET /me', swapped: 0, ignored: [], differences: [{ path: '$.email', kind: 'changed', base: secretValue, candidate: 'x' }] }],
-  findings: [{ cause: { kind: 'different-query', key: 'q', at: place, after: place, text: 'The query at src/a.ts:2 was changed.' }, requests: [3], knockOn: [4], example: 3, changes: [{ route: 'GET /me', field: '$.email', kind: 'changed', count: 1 }] }],
+  findings: [{ cause: { kind: 'different-query', key: 'q', at: place, after: place, text: 'The query at src/a.ts:2 was changed.', line: { file: 'src/a.ts', base: 8, candidate: 9, name: 'email', values: { base: secretValue, candidate: `private ${secretValue}` }, uses: [] } }, requests: [3], knockOn: [4], example: 3, changes: [{ route: 'GET /me', field: '$.email', kind: 'changed', count: 1 }] }],
   coverage: { changed: 4, notRun: [{ file: 'src/b.ts', from: 5, to: 7, lines: 3, version: 'candidate', name: 'refund' }], notLoaded: ['src/c.ts'], notChecked: [] },
   extraQueries: [{ route: 'GET /orders', query: `select '${secretValue}'`, location: 'src/o.ts:9', times: 40, timesBefore: 1, total: 41, totalBefore: 2, example: 9, requests: 1 }],
 }
@@ -20,12 +20,12 @@ const changed: Rehearsal = {
 describe('the pull request summary', () => {
   it('shows findings, causes, coverage and extra queries', () => {
     const text = formatSummary(changed, about)
-    for (const part of ['### Rehearse: 1 of 20 requests changed', '**1. Different query** (1 request, and 1 that failed because of them)', 'The query at src/a.ts:2 was changed.',
+    for (const part of ['### Rehearse: 1 of 20 requests changed', '**1. Different query** (1 request, and 1 that failed because of them)', 'The query at src/a.ts:2 was changed.', 'First different line: `src/a.ts:9 (line 8 in the old version)`',
       '- `GET /me` `$.email`: changed (1x)', '**3 of 4 changed lines never ran**', '- `src/b.ts:5-7` in `refund`', '- `src/c.ts`', '`GET /orders` now makes up to 41 queries instead of 2', 'for commit `abcdef1`', '(https://github.example/runs/42)']) expect(text).toContain(part)
   })
   it('never shows a recorded value, query or output', () => {
     const everywhere: Rehearsal = {
-      ...changed, background: [{ path: '$', kind: 'added', candidate: secretValue }], unstable: [`GET /me ${secretValue}`], candidateStopped: { request: 4, reason: `the app crashed\n${secretValue}` },
+      ...changed, background: [{ path: '$', kind: 'added', candidate: secretValue }], linesFailed: secretValue, unstable: [`GET /me ${secretValue}`], candidateStopped: { request: 4, reason: `the app crashed\n${secretValue}` },
       database: { differences: [{ path: `accounts #${secretValue}.name`, kind: 'missing', base: secretValue }], ignored: [], schemaChanges: [] },
       fidelity: { matched: 1, total: 20, mismatches: [{ request: 1, method: 'GET', url: `/${secretValue}`, ignored: [], differences: [{ path: '$', kind: 'changed', base: secretValue, candidate: 1 }] }] },
     }

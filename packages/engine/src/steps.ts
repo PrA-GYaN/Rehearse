@@ -18,6 +18,8 @@ export interface Step {
   location: string | null
   /** The background job that did this, if any. */
   job: string | null
+  /** How many queries and calls the request made before this one. */
+  position: number
 }
 export interface Pair { base: Step | null; candidate: Step | null }
 
@@ -35,7 +37,7 @@ const printOf = (sql: string) => sql.trim().replace(/\s*;$/, '').split(/('(?:[^'
 
 const queryStep = (q: QueryEvent): Step => ({
   type: 'query', print: printOf(q.sql), text: q.sql.trim().replace(/\s+/g, ' '), writes: WRITES.test(q.sql), tables: tablesIn(q.sql),
-  input: q.params, output: { rows: q.rows, count: q.rowCount, error: q.error }, location: q.location, job: q.job ?? null,
+  input: q.params, output: { rows: q.rows, count: q.rowCount, error: q.error }, location: q.location, job: q.job ?? null, position: q.position,
 })
 const parsed = ({ data }: Body, headers: OutgoingEvent['headers'] = {}): unknown => {
   if (String(headers['content-type'] ?? '').includes('x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(data))
@@ -44,7 +46,7 @@ const parsed = ({ data }: Body, headers: OutgoingEvent['headers'] = {}): unknown
 const callStep = (c: OutgoingEvent): Step => ({
   type: 'call', print: `${c.method} ${urlPattern(c.url)}`, text: `${c.method} ${c.url}`, writes: true, tables: [],
   // The answer comes from the recording, so it says nothing about the app.
-  input: { url: c.url.split(/[/?&=]/), body: parsed(c.body, c.headers) }, output: null, answer: { status: c.status, body: c.responseBody ? parsed(c.responseBody, c.responseHeaders) : null, error: c.error }, location: c.location, job: c.job ?? null,
+  input: { url: c.url.split(/[/?&=]/), body: parsed(c.body, c.headers) }, output: null, answer: { status: c.status, body: c.responseBody ? parsed(c.responseBody, c.responseHeaders) : null, error: c.error }, location: c.location, job: c.job ?? null, position: c.position,
 })
 
 export const stepsOf = ({ queries, outgoing }: Exchange): Step[] =>

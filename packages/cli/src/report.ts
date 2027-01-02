@@ -1,4 +1,4 @@
-import { type Coverage, DATABASE, type Difference, type ExtraQueries, type Finding, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
+import { type Coverage, DATABASE, type Difference, type ExactLine, type ExtraQueries, type Finding, fieldOf, HIDDEN, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
 
 const SHOWN = 10
 const show = (v: unknown) => {
@@ -17,12 +17,24 @@ export const TITLES: Record<Finding['cause']['kind'], string> = {
 }
 export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 
+/** `src/pricing.ts:7`, with the old number when that is another one. */
+export function lineName({ file, base, candidate }: ExactLine): string {
+  if (candidate === null) return `${file}:${base} of the old version, which the new version does not have or run`
+  if (base === null) return `${file}:${candidate}, which the old version does not have or run`
+  return `${file}:${candidate}${base === candidate ? '' : ` (line ${base} in the old version)`}`
+}
+function describeLine(l: ExactLine | null | undefined): string[] {
+  if (!l) return []
+  return [`First different line: ${lineName(l)}`, ...(l.values ? [`  ${line({ path: l.name ?? 'value', kind: 'changed', ...l.values })}`] : [])]
+}
+
 function describe({ cause, requests, knockOn, example, changes }: Finding, i: number): string[] {
   const reach = requests.length || knockOn.length ? plural(requests.length, 'request') : 'final database only'
   const shown = cause.at ?? cause.after
   return [
     '', `Finding ${i + 1}: ${TITLES[cause.kind]} (${reach}${knockOn.length ? `, and ${knockOn.length} that failed because of them` : ''})`, cause.text,
     ...(shown ? [`${cause.at ? 'Where' : 'Last step before it'}: ${shown.what.length > 160 ? `${shown.what.slice(0, 157)}...` : shown.what}`] : []),
+    ...describeLine(cause.line),
     ...changes.slice(0, SHOWN).map(c => `- ${c.route} ${c.field}: ${c.kind === 'added' ? 'new' : c.kind} (${c.count}x)`),
     ...(changes.length > SHOWN ? [`- and ${changes.length - SHOWN} more fields`] : []),
     ...(example === null ? [] : [`Simplest example: request #${example}`]),
@@ -45,7 +57,7 @@ const describeExtra = (q: ExtraQueries) => [
   `This one ran ${q.times} times in request #${q.example}${q.location ? `, at ${q.location}` : ''}: ${q.query.length > 160 ? `${q.query.slice(0, 157)}...` : q.query}`,
 ]
 
-export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable, findings, coverage, extraQueries }: Rehearsal): string {
+export function formatReport({ total, results, candidateStopped, fidelity, database, background, unfinished, unstable, findings, coverage, extraQueries, linesFailed }: Rehearsal): string {
   const changed = results.filter(r => r.differences.length)
   const ignored = new Map<string, number>()
   for (const { route, ignored: found } of [...results, { route: DATABASE, ignored: database?.ignored ?? [] }]) {
@@ -66,6 +78,7 @@ export function formatReport({ total, results, candidateStopped, fidelity, datab
   if (!candidateStopped) out.push(...describeCoverage(coverage))
   out.push(...extraQueries.slice(0, SHOWN).flatMap(describeExtra))
   out.push(...findings.slice(0, SHOWN).flatMap(describe))
+  if (linesFailed) out.push('', `The exact lines could not be looked for: ${linesFailed}`)
   if (findings.length > SHOWN) out.push('', `... and ${findings.length - SHOWN} more findings`)
   for (const r of changed.slice(0, SHOWN)) {
     out.push('', `#${r.request} ${r.method} ${r.url}`, ...r.differences.slice(0, SHOWN).map(d => `  ${line(d)}`))

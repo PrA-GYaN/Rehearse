@@ -38,3 +38,20 @@ it('names only changed lines as not run', () => {
   }
 })
 it('knows the right cause of every bug', () => expect(BUGS.filter(b => !b.cause)).toEqual([]))
+it('expects a changed line for every bug that is in the code', () => {
+  for (const { file, cause } of BUGS) {
+    const text = readFileSync(path.join(import.meta.dirname, 'bugs', `${file}.patch`), 'utf8')
+    if (!cause?.line) { expect(text).toContain('+++ b/migrations/'); continue }
+    const changed = { base: [] as number[], candidate: [] as number[] }
+    let [base, candidate] = [0, 0]
+    for (const l of text.split('\n')) {
+      const start = /^@@ -(\d+)\S* \+(\d+)/.exec(l)
+      if (start) [base, candidate] = [Number(start[1]), Number(start[2])]
+      else if (l.startsWith('-') && !l.startsWith('---')) changed.base.push(base++)
+      else if (l.startsWith('+') && !l.startsWith('+++')) changed.candidate.push(candidate++)
+      else if (l.startsWith(' ')) { base++; candidate++ }
+    }
+    expect(text).toContain(`+++ b/${cause.line.file}`)
+    for (const side of ['base', 'candidate'] as const) if (cause.line[side] !== null) expect(changed[side], file).toContain(cause.line[side])
+  }
+})

@@ -10,6 +10,7 @@ import { detailsOf, type RequestDetails } from './details.ts'
 import { type ExtraQueries, findExtraQueries } from './extra-queries.ts'
 import { type IdMap, isOpaque, urlPattern } from './ids.ts'
 import { openRecordingKey } from './key.ts'
+import { type ExactLine, Lines } from './lines.ts'
 import { findKnockOns } from './knock-on.ts'
 import { type Run, replay, type Side } from './replay.ts'
 import { type Config, DATABASE, fieldOf, Rules, routeOf } from './rules.ts'
@@ -25,6 +26,7 @@ export { removeAll } from './docker.ts'
 export type { ExtraQueries } from './extra-queries.ts'
 export * from './ids.ts'
 export { newRecordingKey } from './key.ts'
+export type { ExactLine } from './lines.ts'
 export * from './postgres.ts'
 export * from './replay.ts'
 export * from './rules.ts'
@@ -51,6 +53,8 @@ export interface Rehearsal {
   unstable: string[] | null
   /** Differences that appear to share one cause, with the most affected requests first. */
   findings: Finding[]
+  /** Why the exact lines could not be looked for. Null when they were, or when there was no need. */
+  linesFailed: string | null
   /** Changed code that no request reached. Null when that could not be measured. */
   coverage: Coverage | null
   /** Queries that a request now repeats, also when its answer is the same. */
@@ -102,7 +106,7 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
   for (const e of exchanges) secrets.learnExchange(e)
   const workDir = mkdtempSync(path.join(tmpdir(), 'rehearse-run-'))
   const runs: Run[] = []
-  const start = async (side: Side) => {
+  const start = async (side: Side, exchanges = recording.exchanges) => {
     const run = await replay({ exchanges, background, snapshot, key, command: meta.command, workDir, ...options }, side)
     runs.push(run)
     for (const e of run.exchanges.values()) secrets.learnExchange(e)
@@ -118,8 +122,14 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
     const result = await compareRuns(exchanges, a.value, b.value, rules, secrets)
     // After a crash, later requests never ran, so nothing can be said about what they would have reached.
     const coverage = b.value.stoppedAt ? null : await findCoverage(a.value, b.value)
-    const finish = (r: Compared) => hide({ ...r, coverage, ...explain(exchanges, a.value, b.value, r, secrets, Boolean(options.migrate)) }, secrets)
-    if (!hasDifferences(result) && !result.fidelity.mismatches.length) return finish(result)
+    const finish = async (r: Compared) => {
+      const { causes, ...explained } = explain(exchanges, a.value, b.value, r, secrets, Boolean(options.migrate))
+      // The databases were compared, so they can make room for the next ones.
+      await Promise.all(runs.splice(0).map(run => run.db.stop()))
+      const linesFailed = causes && (await findLines(explained.findings, causes, exchanges, base, candidate, start))
+      return hide({ ...r, coverage, ...explained, linesFailed }, secrets)
+    }
+    if (!hasDifferences(result) && !result.fidelity.mismatches.length) return await finish(result)
 
     // Replay base again. What changes without a change in the code is noise.
     const again = await start({ name: `${base.name}-again`, cwd: base.cwd })
@@ -129,7 +139,7 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
       ...repeat.results.flatMap(r => rules.learnNoise(r.route, r.differences).map(d => `${r.route} ${fieldOf(d.path)}`)),
       ...rules.learnNoise(DATABASE, repeat.database?.differences ?? []).map(d => `${DATABASE} ${fieldOf(d.path)}`),
     ]
-    return finish({ ...applyRules(result, rules), unstable: [...new Set(unstable)] })
+    return await finish({ ...applyRules(result, rules), unstable: [...new Set(unstable)] })
   } catch (error) {
     throw new Error(secrets.text((error as Error).message)) // without the cause, which could show a secret
   } finally {
@@ -138,7 +148,7 @@ export async function rehearse(recordingDir: string, base: Side, candidate: Side
   }
 }
 
-type Compared = Omit<Rehearsal, 'findings' | 'details' | 'coverage' | 'extraQueries'>
+type Compared = Omit<Rehearsal, 'findings' | 'details' | 'coverage' | 'extraQueries' | 'linesFailed'>
 export const hasDifferences = (r: Compared) => r.candidateStopped !== null || r.results.some(x => x.differences.length > 0)
   || r.background.length > 0 || (r.database?.differences.length ?? 0) > 0
 
@@ -148,13 +158,13 @@ const sameStep = (base: IdMap, candidate: IdMap): SameValue => {
   return (a, b, field) => same(a, b, field) ?? (isOpaque(a) && isOpaque(b) && base.recordedToken(a) === undefined && candidate.recordedToken(b) === undefined ? 'random values' : null)
 }
 
-function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, secrets: Secrets, migrated: boolean): Pick<Rehearsal, 'findings' | 'details' | 'extraQueries'> {
+function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, secrets: Secrets, migrated: boolean): Pick<Rehearsal, 'findings' | 'details' | 'extraQueries'> & { causes: Causes | null } {
   const answered = exchanges.flatMap(({ request: { request, method, url } }) => {
     const [x, y] = [base.exchanges.get(request), candidate.exchanges.get(request)]
     return x && y ? [{ request, route: routeOf(method, url), base: x, candidate: y }] : []
   })
   const extraQueries = findExtraQueries(answered)
-  if (!hasDifferences(r) && !extraQueries.length) return { findings: [], details: new Map(), extraQueries }
+  if (!hasDifferences(r) && !extraQueries.length) return { findings: [], details: new Map(), extraQueries, causes: null }
   const causes = new Causes(answered, sameStep(base.ids, candidate.ids), migrated)
   const changed = new Set(r.results.filter(x => x.differences.length).map(x => x.request))
   const knockOns = findKnockOns(exchanges.map(recorded => {
@@ -163,7 +173,40 @@ function explain(exchanges: Exchange[], base: Run, candidate: Run, r: Compared, 
   }))
   const findings = group({ results: r.results, database: r.database?.differences ?? [], background: r.background, causes, knockOns, fieldOf })
   const shown = new Set([...changed, ...findings.flatMap(f => [f.cause.at?.request, f.cause.after?.request]), ...extraQueries.map(q => q.example)])
-  return { findings, extraQueries, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, causes.stepsOf(a.request), secrets)])) }
+  return { causes, findings, extraQueries, details: new Map(answered.filter(a => shown.has(a.request)).map(a => [a.request, detailsOf(a.base, a.candidate, causes.stepsOf(a.request), secrets)])) }
+}
+
+/** Findings that the report shows. Looking for more lines would only make the rehearsal slower. */
+const MAX_LINES = 10
+
+/** Adds the exact line to each finding that the code can explain. Returns why that failed, because the findings are right without it. */
+async function findLines(findings: Finding[], causes: Causes, exchanges: Exchange[], base: Side, candidate: Side, start: (side: Side, exchanges: Exchange[]) => Promise<Run>): Promise<string | null> {
+  const open: { finding: Finding; request: number }[] = []
+  try {
+    const lines = await Lines.open(base.cwd, candidate.cwd)
+    for (const finding of findings.slice(0, MAX_LINES)) {
+      const { cause } = finding
+      if (cause.kind === 'unknown' || cause.kind === 'different-data') continue // not explained by the code of a request
+      cause.line = lines.ownLine(finding)
+      const request = cause.at?.request ?? cause.after?.request ?? finding.requests[0]
+      if (!cause.line && request !== undefined) open.push({ finding, request })
+    }
+    if (!open.length || !lines.canTrace) return null
+    const requests = [...new Set(open.map(o => o.request))]
+    const needed = exchanges.slice(0, exchanges.findIndex(e => e.request.request === Math.max(...requests)) + 1)
+    const sides = [{ ...base, name: 'base-lines', trace: lines.plan('base', requests) }, { ...base, name: 'base-lines-again', trace: lines.plan('base', requests) }, { ...candidate, name: 'candidate-lines', trace: lines.plan('candidate', requests) }]
+    const started = await Promise.allSettled(sides.map(s => start(s, needed)))
+    const failed = started.find(s => s.status === 'rejected')
+    if (failed) throw failed.reason
+    const [a, again, b] = started.flatMap(s => (s.status === 'fulfilled' ? [s.value] : [])) as [Run, Run, Run]
+    if (!a.trace || !again.trace || !b.trace) throw new Error('the app stopped without giving its values')
+    const same = sameStep(a.ids, b.ids)
+    for (const { finding, request } of open) finding.cause.line = lines.find(request, { base: a.trace, again: again.trace, candidate: b.trace }, same, Lines.until(causes, request, finding))
+    return null
+  } catch (error) {
+    for (const { finding } of open) delete finding.cause.line
+    return (error as Error).message
+  }
 }
 
 function applyRules(r: Compared, rules: Rules): Compared {
@@ -180,12 +223,18 @@ function hide(r: Rehearsal, secrets: Secrets): Rehearsal {
     ...c, differences: c.differences.map(d => secrets.difference(d)), ignored: c.ignored.map(i => ({ ...i, path: secrets.text(i.path) })),
   })
   const about = <T extends Comparison & { url: string }>(c: T): T => ({ ...clean(c), url: secrets.text(c.url) })
+  const exact = (l: ExactLine): ExactLine => {
+    // The path has every name on the line, so a value next to a password is hidden too.
+    const d = l.values && secrets.difference({ path: [l.name, ...l.uses].join(' '), kind: 'changed', ...l.values })
+    return { ...l, name: l.name && secrets.text(l.name), values: d && { base: d.base, candidate: d.candidate } }
+  }
   const place = (p: Place | null) => p && { ...p, what: secrets.text(p.what) }
   return {
-    ...r, findings: r.findings.map(f => ({ ...f, cause: { ...f.cause, at: place(f.cause.at), after: place(f.cause.after) }, changes: f.changes.map(c => ({ ...c, route: secrets.text(c.route), field: secrets.text(c.field) })) })),
+    ...r, findings: r.findings.map(f => ({ ...f, cause: { ...f.cause, at: place(f.cause.at), after: place(f.cause.after), ...(f.cause.line ? { line: exact(f.cause.line) } : {}) }, changes: f.changes.map(c => ({ ...c, route: secrets.text(c.route), field: secrets.text(c.field) })) })),
     results: r.results.map(x => ({ ...about(x), route: secrets.text(x.route) })), fidelity: { ...r.fidelity, mismatches: r.fidelity.mismatches.map(about) },
     database: r.database && clean(r.database), background: r.background.map(d => secrets.difference(d)),
     candidateStopped: r.candidateStopped && { ...r.candidateStopped, reason: secrets.text(r.candidateStopped.reason) },
+    linesFailed: r.linesFailed && secrets.text(r.linesFailed),
     unstable: r.unstable?.map(u => secrets.text(u)) ?? null,
     extraQueries: r.extraQueries.map(q => ({ ...q, route: secrets.text(q.route), query: secrets.text(q.query) })),
   }

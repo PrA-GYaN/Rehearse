@@ -71,6 +71,15 @@ Rehearse lines up the queries and outgoing calls that both versions made for a r
 | **Same data, different result** | Everything before was the same, so the change is in the code in between |
 | **Unknown** | The recorded steps don't explain it |
 
+When changed JavaScript or TypeScript code is behind a finding, Rehearse also names the first line that gave another value:
+
+```
+First different line: src/pricing.ts:7
+  total: 1234 -> 1235
+```
+
+For this it replays the requests up to the first affected one again, twice with the old version and once with the new one. This time it notes the values in the changed files, so a rehearsal with differences takes longer. One without differences does not. It names no line when the evidence is not clear, when the cause is in a file that did not change or in a package, or when the code was compiled or bundled before it ran.
+
 Differences with the same cause are one finding. Requests that fail only because an earlier one did are listed with that one.
 
 ## When "nothing changed" is not enough
@@ -128,7 +137,7 @@ A login can't be replayed without its password, so recordings hold secrets. They
 
 ## How it is tested
 
-`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. `bench/warnings` holds 4 changes that give the same answers but need a warning, 2 of them set aside. Unchanged code and harmless changes must give no warning at all. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug, and that the first finding shows the right cause, which was written down before Rehearse could look for causes.
+`bench/bugs` holds 20 planted bugs and `bench/refactors` 5 harmless changes. They were written before the comparison was tuned. `bench/warnings` holds 4 changes that give the same answers but need a warning, 2 of them set aside. Unchanged code and harmless changes must give no warning at all. Eight of the bugs are set aside: they are only used to measure, and the benchmark never shows why one was missed. It also checks that the recorded requests reach every bug, and that the first finding shows the right cause, which was written down before Rehearse could look for causes. The exact lines were written down in the same way.
 
 ## Current limits
 

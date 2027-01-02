@@ -54,8 +54,9 @@ describe.concurrent('rehearsal', () => {
     const { code, output } = await compare('rounding')
     expect(expectedRoundingChanges.length).toBeGreaterThan(0)
     expect([...output.matchAll(/^#(\d+) POST \/carts\/\d+\/checkout$/gm)].map(m => Number(m[1]))).toEqual(expectedRoundingChanges)
-    // only total_cents, in the response and in the saved order
-    expect(output.match(/^ {2}\S/gm)).toHaveLength(expectedRoundingChanges.length * 2)
+    // only total_cents, in the response and in the saved order, and the value of the line that caused it
+    expect(output.match(/^First different line: src\/pricing\.ts:7\n {2}total: \d+ -> \d+$/gm)).toHaveLength(1)
+    expect(output.match(/^ {2}\S/gm)).toHaveLength(expectedRoundingChanges.length * 2 + 1)
     expect(output.match(/^ {2}orders #\d+\.total_cents: /gm)).toHaveLength(expectedRoundingChanges.length)
     expect(output).toMatch(/\$\.total_cents: \d+ -> \d+/)
     expect(code).toBe(1)
@@ -71,6 +72,7 @@ describe.concurrent('rehearsal', () => {
       expect(posted?.body).toContain(`### Rehearse: ${expectedRoundingChanges.length} of 50 requests changed`)
       expect(posted?.body).toMatch(/saved other values at src\/app\.ts:\d+/)
       expect(posted?.body).toContain('`$.total_cents`: changed')
+      expect(posted?.body).toContain('First different line: `src/pricing.ts:7`')
       const values = [...first.output.matchAll(/total_cents: (\d+) -> (\d+)/g)].flatMap(m => [m[1], m[2]])
       expect(values.length).toBeGreaterThan(0)
       for (const v of values) expect(posted?.body).not.toContain(v)

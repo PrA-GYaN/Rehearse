@@ -30,6 +30,7 @@ beforeAll(async () => {
   shop.branch('rounding', () => shop.applyPatch('bench/bugs/01-rounding.patch'))
   // The order is made and then undone, so nobody can open it later.
   shop.branch('fails', edit('src/app.ts', `      await client.query('commit')`, `      if (code === 'SAVE15') throw new Error('no such code')\n      await client.query('commit')`))
+  shop.branch('login', edit('src/accounts.ts', 'derive(password, salt, 32), Buffer', 'derive(password.toUpperCase(), salt, 32), Buffer'))
   shop.branch('broken', dir => writeFileSync(path.join(dir, 'src/server.ts'), 'throw new Error("cannot start")\n'))
   expect((await shop.record('few', url => sendShopperTraffic(url, { visitors: 8, atOnce: 3 }))).code).toBe(0)
 })
@@ -40,6 +41,8 @@ describe.concurrent('causes', () => {
     const { code, output, findings, requests, example } = await rehearse('rounding')
     expect(findings).toHaveLength(1)
     expect(findings[0]?.cause).toMatchObject({ kind: 'different-result', at: { what: expect.stringContaining('insert into orders') }, after: { what: expect.stringContaining('from cart_items') } })
+    expect(findings[0]?.cause.line).toMatchObject({ file: 'src/pricing.ts', base: 7, candidate: 7, values: { base: expect.any(Number), candidate: expect.any(Number) } })
+    expect(output).toMatch(/^First different line: src\/pricing\.ts:7\n {2}total: \d+ -> \d+$/m)
     expect(findings[0]?.changes.map(c => c.route)).toEqual(expect.arrayContaining(['POST /carts/*/checkout', 'GET /orders/*', 'database']))
     expect(requests.every(r => r.findingId === findings[0]?.id)).toBe(true)
     expect(output).toMatch(/^Finding 1: same data, different result \(\d+ requests\)$/m)
@@ -52,6 +55,12 @@ describe.concurrent('causes', () => {
     const failed = findings.find(f => f.changes.some(c => c.route === 'POST /carts/*/checkout' && c.field === 'status'))
     expect(failed?.knockOnCount).toBeGreaterThan(0)
     expect(requests.filter(r => r.knockOn && r.findingId === failed?.id).some(r => r.route === 'GET /orders/*')).toBe(true)
+  })
+  it('hides the values of a line that uses a password', async () => {
+    const { code, findings } = await rehearse('login')
+    expect(findings[0]?.cause.line).toMatchObject({ file: 'src/accounts.ts', values: { base: '(hidden)', candidate: '(hidden)' } })
+    expect(JSON.stringify(findings)).not.toContain('made-up-password')
+    expect(code).toBe(1)
   })
   it('saves a failed rehearsal with its reason', async () => {
     const { code, saved, findings } = await rehearse('broken')

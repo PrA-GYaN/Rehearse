@@ -18,7 +18,7 @@ const lines = 'select * from cart_items where cart_id = $1'
 
 /** A checkout that rounds differently, among thousands of requests. */
 const rounding: Saved = {
-  total: TOTAL, fidelity: { matched: TOTAL, total: TOTAL, mismatches: [] }, background: [], unfinished: 0, candidateStopped: null, unstable: [],
+  total: TOTAL, fidelity: { matched: TOTAL, total: TOTAL, mismatches: [] }, background: [], unfinished: 0, candidateStopped: null, linesFailed: null, unstable: [],
   coverage: { changed: 9, notRun: [{ file: 'src/checkout.ts', from: 50, to: 52, lines: 2, version: 'candidate', name: 'refund' }], notLoaded: ['src/export.ts'], notChecked: [] },
   extraQueries: [{ route: 'GET /orders/*', query: lines, location: 'src/orders.ts:9', times: 41, timesBefore: 1, total: 43, totalBefore: 2, example: 7, requests: 3 }],
   database: { differences: [{ path: 'orders #o-7.total', kind: 'changed', base: '10.01', candidate: '10.02' }], ignored: [{ path: 'orders #o-7.at', reason: 'time' }], schemaChanges: [] },
@@ -30,7 +30,7 @@ const rounding: Saved = {
     }
   }),
   findings: [{
-    cause: { kind: 'different-result', key: 'rounding', at, after: null, text: 'Both versions read the same rows, but saved other values at src/checkout.ts:42.' },
+    cause: { kind: 'different-result', key: 'rounding', at, after: null, text: 'Both versions read the same rows, but saved other values at src/checkout.ts:42.', line: { file: 'src/pricing.ts', base: 7, candidate: 8, name: 'total', values: { base: '10.01', candidate: '10.02' }, uses: [] } },
     requests: Array.from({ length: TOTAL / 2 }, (_, i) => i * 2 + 1), knockOn: [], example: 7, changes: [{ route: 'POST /carts/*/checkout', field: '$.total', kind: 'changed', count: TOTAL / 2 }],
   }],
   details: new Map([[7, {
@@ -99,7 +99,7 @@ describe.concurrent('report', () => {
     await heading(page, '5,000 of 10,000 requests changed')
     await page.getByRole('link', { name: 'Same data, different result' }).click()
     await heading(page, 'Same data, different result')
-    expect(await page.locator('.where').innerText()).toContain('src/checkout.ts:42')
+    expect(await page.locator('.where').innerText()).toMatch(/First line that is different\s+src\/pricing\.ts:8, line 7 in the old version[\s\S]*"10\.01" became "10\.02"[\s\S]*src\/checkout\.ts:42/)
     await page.getByRole('link', { name: 'See the simplest example, request 7' }).click()
     await heading(page, /POST \/carts\/7\/checkout/)
     const first = page.locator('.step.is-first')

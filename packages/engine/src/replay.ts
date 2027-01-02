@@ -1,15 +1,15 @@
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { type CoverageEvent, type Exchange, formatTag, IDLE_HEADER, type OutgoingEvent, REQUEST_HEADER, readEvents, toExchanges } from '@rehearse/protocol'
+import { type CoverageEvent, type Exchange, formatTag, IDLE_HEADER, type OutgoingEvent, REQUEST_HEADER, readEvents, type TraceEvent, type TracePlan, toExchanges } from '@rehearse/protocol'
 import { App, agentEnv } from './app.ts'
 import { type Sandbox, sandboxArgs } from './container.ts'
 import { IdMap, type Outgoing, type Reply, type Swap } from './ids.ts'
 import { fitsInMemory, ReplayDatabase } from './postgres.ts'
 import { Stub } from './stub.ts'
 
-export interface Side { name: string; cwd: string; /** Find out which of its code ran. */ measure?: boolean }
+export interface Side { name: string; cwd: string; /** Find out which of its code ran. */ measure?: boolean; /** Note the values of its code. */ trace?: TracePlan }
 export interface Plan {
   exchanges: Exchange[]
   /** Outgoing calls that no request started, such as those made while starting. */
@@ -35,6 +35,8 @@ export interface Run {
   background: OutgoingEvent[]
   /** Null when the app could not tell which of its code ran. */
   coverage: CoverageEvent | null
+  /** Null when it was not asked for, or the app could not give it. */
+  trace: TraceEvent | null
   cwd: string
   /** Still running, so its contents can be compared. The caller stops it. */
   db: ReplayDatabase
@@ -98,10 +100,12 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
     await stub.listen(stubSocket)
 
     const key = randomBytes(16).toString('hex')
+    const traceFile = path.join(shared, 'trace.json')
+    if (side.trace) writeFileSync(traceFile, JSON.stringify(side.trace))
     const env = {
       ...agentEnv(eventsFile, 'replay'), DATABASE_URL: db.url, PORT: String(PORT),
       REHEARSE_KEY: key, REHEARSE_CLOCK: String(startAt), REHEARSE_GATE: gate, REHEARSE_STUB: stubSocket,
-      ...(side.measure ? { REHEARSE_COVERAGE: '1' } : {}),
+      ...(side.measure ? { REHEARSE_COVERAGE: '1' } : {}), ...(side.trace ? { REHEARSE_TRACE: traceFile } : {}),
     }
     const { name, args } = await sandboxArgs(sandbox, env, plan.command)
     const app = new App({ command: ['docker', ...args], container: name, cwd: side.cwd, eventsFile, mode: 'replay', env })
@@ -140,7 +144,7 @@ export async function replay(plan: Plan, side: Side): Promise<Run> {
     return {
       exchanges: new Map(toExchanges(complete).map(e => [e.request.request, e])), stoppedAt, ids, swaps, unfinished, db,
       background: events.filter(e => e.type === 'outgoing' && e.request === null) as OutgoingEvent[],
-      coverage: events.find(e => e.type === 'coverage') ?? null, cwd: side.cwd,
+      coverage: events.find(e => e.type === 'coverage') ?? null, trace: events.find(e => e.type === 'trace') ?? null, cwd: side.cwd,
     }
   } catch (error) {
     await db.stop()
