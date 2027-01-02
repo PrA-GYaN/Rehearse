@@ -14,6 +14,7 @@ import { startCoverage } from './coverage.ts'
 import { Jobs } from './jobs.ts'
 import { patchOutgoing } from './outgoing.ts'
 import { installClock, installRandomness, Randomness, replayKey, setClock } from './replay.ts'
+import { startTrace } from './trace.ts'
 
 interface Context { request: number | null; positions: { next: number }; location: string | null; random?: Randomness; job?: string }
 
@@ -37,7 +38,11 @@ function install(file: string) {
   const key = replaying ? replayKey(process.env) : null
   const als = new AsyncLocalStorage<Context>()
   const coverage = key && process.env.REHEARSE_COVERAGE ? startCoverage() : null
-  const writer = createWriter(file, () => coverage?.() ?? null)
+  const trace = key && process.env.REHEARSE_TRACE ? startTrace(process.env.REHEARSE_TRACE, () => {
+    const context = als.getStore()
+    return context ? { request: context.request, step: context.positions.next } : null
+  }) : null
+  const writer = createWriter(file, () => [coverage?.(), trace?.()].filter(e => e != null))
   if (key) {
     if (process.env.REHEARSE_CLOCK) setClock(Number(process.env.REHEARSE_CLOCK))
     installClock()
@@ -95,8 +100,8 @@ const STOP_LIMIT_MS = 30_000
 
 type Writer = ReturnType<typeof createWriter>
 
-/** `last` gives one more event when the app stops. */
-function createWriter(file: string, last: () => AgentEvent | null) {
+/** `last` gives more events when the app stops. */
+function createWriter(file: string, last: () => AgentEvent[]) {
   let fd: number | null = null
   let buffer: string[] = []
   let scheduled = false
@@ -124,8 +129,7 @@ function createWriter(file: string, last: () => AgentEvent | null) {
   }
   process.on('exit', () => {
     if (fd === null) return
-    const event = last()
-    if (event) write(event)
+    for (const event of last()) write(event)
     write({ type: 'end', events: count })
     flush()
     closeSync(fd)

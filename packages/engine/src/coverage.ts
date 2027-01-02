@@ -25,9 +25,9 @@ function sources(root: string, dir = ''): string[] {
   })
 }
 
-interface Hunk { base: [from: number, count: number]; candidate: [from: number, count: number] }
+export interface Hunk { base: [from: number, count: number]; candidate: [from: number, count: number] }
 /** Changes in layout only are left out. */
-const diff = (a: string, b: string) => new Promise<Hunk[]>((resolve, reject) => {
+export const diff = (a: string, b: string) => new Promise<Hunk[]>((resolve, reject) => {
   execFile('git', ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--text', '-w', '-U0', '--', a, b], { maxBuffer: 1 << 28 }, (error, out) => {
     if (error && error.code !== 1) return reject(error) // 1 means that they differ
     resolve([...out.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(m => ({ base: [Number(m[1]), Number(m[2] ?? 1)], candidate: [Number(m[3]), Number(m[4] ?? 1)] })))
@@ -62,7 +62,7 @@ export function linesRun(text: string, { url, ranges }: Script): { ran: boolean[
   return { ran, nameAt }
 }
 
-const read = (cwd: string, file: string) => { try { return readFileSync(path.join(cwd, file), 'utf8') } catch { return null } }
+export const read = (cwd: string, file: string) => { try { return readFileSync(path.join(cwd, file), 'utf8') } catch { return null } }
 /** Measuring makes a replay slower, so it is only done when there is something to measure. */
 export const changedSources = (base: string, candidate: string): string[] =>
   [...new Set([...sources(base), ...sources(candidate)])].filter(f => read(base, f) !== read(candidate, f)).sort()

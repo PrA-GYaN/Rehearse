@@ -4,6 +4,7 @@
  */
 import type { Exchange } from '@rehearse/protocol'
 import type { Comparison, Difference, SameValue } from './compare.ts'
+import type { ExactLine } from './lines.ts'
 import { equalValues, lineUp, type Pair, stepsOf } from './steps.ts'
 
 export type CauseKind =
@@ -35,6 +36,8 @@ export interface Cause {
   after: Place | null
   /** One plain sentence. */
   text: string
+  /** Where the code first behaved differently. Missing when it was not looked for, null when it was not found. */
+  line?: ExactLine | null
 }
 export const unknownCause = (text: string, key = text): Cause => ({ kind: 'unknown', key: `unknown ${key}`, at: null, after: null, text })
 

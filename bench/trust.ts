@@ -21,7 +21,7 @@ const { values } = parseArgs({ options: {
 const wanted = (c: Case) => (values['held-out'] || !c.heldOut) && (!values.only || values.only.split(',').some(o => c.file.startsWith(o)))
 const bugs = BUGS.filter(wanted), refactors = REFACTORS.filter(wanted), warnings = WARNINGS.filter(wanted)
 
-interface Result { kind: 'unchanged' | 'refactor' | 'bug' | 'warning'; name: string; heldOut: boolean; ok: boolean; cause: boolean | null; exitCode: number; seconds: number; output: string }
+interface Result { kind: 'unchanged' | 'refactor' | 'bug' | 'warning'; name: string; heldOut: boolean; ok: boolean; cause: boolean | null; /** Null when the change was not noticed at all. */ line: 'right' | 'wrong' | 'none' | null; exitCode: number; seconds: number; output: string }
 const results: Result[] = []
 
 /** Several rehearsals of the same branch can run at once, so only the number says which one this was. */
@@ -37,6 +37,19 @@ function rightCause(dir: string, output: string, { kind, shows, file }: Expected
     const place = cause.at ?? cause.after
     if (shows.source === 'migration') return cause.key === 'migration'
     return shows.test(place?.what ?? '') && (!file || [place?.base, place?.candidate].some(l => l?.startsWith(`${file}:`)))
+  } finally {
+    results.close()
+  }
+}
+
+/** Naming no line is a miss. Naming another one is worse, so they are counted apart. */
+function rightLine(dir: string, output: string, { line: expected }: ExpectedCause): Result['line'] {
+  const results = new Results(path.join(dir, '.rehearse/results.db'), { readOnly: true })
+  try {
+    const run = results.rehearsal(savedAs(output))
+    const line = run && results.findings(run.id, { limit: 1, offset: 0 }).items[0]?.cause.line
+    if (!line || !expected) return !line === !expected ? 'right' : line ? 'wrong' : 'none'
+    return line.file === expected.file && line.base === expected.base && line.candidate === expected.candidate ? 'right' : 'wrong'
   } finally {
     results.close()
   }
@@ -91,10 +104,11 @@ try {
       const { code, output } = await shop.run('--recording', 'trust', '--base', 'main', '--candidate', branch, '--migrate', 'node src/migrate.ts')
       const expected = kind === 'bug' ? bugs.find(b => `bugs-${b.file}` === branch)?.cause : undefined
       const cause = expected && code === 1 ? rightCause(shop.dir, output, expected) : null
-      const result = { kind, name, heldOut, ok: kind === 'bug' ? code === 1 : code === 0 && rightWarning(shop.dir, output, warnings.find(w => `warnings-${w.file}` === branch)?.warns), cause, exitCode: code, seconds: (performance.now() - started) / 1000, output }
+      const line = expected && code === 1 ? rightLine(shop.dir, output, expected) : null
+      const result = { kind, name, heldOut, ok: kind === 'bug' ? code === 1 : code === 0 && rightWarning(shop.dir, output, warnings.find(w => `warnings-${w.file}` === branch)?.warns), cause, line, exitCode: code, seconds: (performance.now() - started) / 1000, output }
       results.push(result)
-      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : `${cause ? ', right cause' : ', WRONG CAUSE'}, ${findings(output)}`}${heldOut ? ', set aside' : ''}`)
-      if (cause === false && !heldOut) console.log(output.split('\n\n#')[0]?.trim().replace(/^/gm, '         '))
+      console.log(`${result.ok ? 'ok    ' : 'WRONG '} ${kind.padEnd(9)} ${name} (${result.seconds.toFixed(0)} s)${cause === null ? '' : `${cause ? ', right cause' : ', WRONG CAUSE'}, ${line === 'right' ? 'right line' : line === 'none' ? 'NO LINE' : 'WRONG LINE'}, ${findings(output)}`}${heldOut ? ', set aside' : ''}`)
+      if (cause !== null && (!cause || line !== 'right') && !heldOut) console.log(output.split('\n\n#')[0]?.trim().replace(/^/gm, '         '))
       if (!result.ok && !heldOut) console.log(output.trim().replace(/^/gm, '         '))
     }
   }))
@@ -104,11 +118,12 @@ try {
 }
 
 const count = (kind: Result['kind']) => { const all = results.filter(r => r.kind === kind); return `${all.filter(r => r.ok).length} of ${all.length}` }
-console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nRight warnings: ${count('warning')}\nBugs caught: ${count('bug')}\nBugs with the right cause: ${results.filter(r => r.cause).length} of ${bugs.length}`)
+console.log(`\nUnchanged code without a false alarm: ${count('unchanged')}\nRefactors without a false alarm: ${count('refactor')}\nRight warnings: ${count('warning')}\nBugs caught: ${count('bug')}\nBugs with the right cause: ${results.filter(r => r.cause).length} of ${bugs.length}\nBugs with the right line: ${results.filter(r => r.line === 'right').length} of ${bugs.length}, and ${results.filter(r => r.line === 'wrong').length} with a wrong one`)
 const file = path.resolve('.rehearse/bench/trust.json')
 mkdirSync(path.dirname(file), { recursive: true })
 writeFileSync(file, JSON.stringify(results.map(r => (r.heldOut ? { ...r, output: 'not kept, so that it is never tuned to' } : r)), null, 2))
 // Up to 2 of the 20 bugs may be missed, but a false alarm never passes.
 const missed = results.filter(r => r.kind === 'bug' && !r.ok).length
 const wrongCause = results.filter(r => r.kind === 'bug' && !r.cause).length // up to 6 of the 20
-process.exitCode = wrongCause > 6 || results.some(r => r.kind !== 'bug' && !r.ok) || missed > 2 || results.some(r => r.exitCode === 2) ? 1 : 0
+const wrongLine = results.filter(r => r.line === 'wrong').length
+process.exitCode = wrongCause > 6 || wrongLine > 2 || results.some(r => r.name === BUGS[0]?.name && r.line !== 'right') || results.some(r => r.kind !== 'bug' && !r.ok) || missed > 2 || results.some(r => r.exitCode === 2) ? 1 : 0

@@ -3,7 +3,7 @@
  * routes, fields, files and lines, but never shows a recorded value, a query or the app's output.
  */
 import { type Coverage, type ExtraQueries, type Finding, hasDifferences, isReliable, type Rehearsal } from '@rehearse/engine'
-import { plural, TITLES } from './report.ts'
+import { lineName, plural, TITLES } from './report.ts'
 
 const SHOWN = 10
 const FIELDS = 5
@@ -28,6 +28,7 @@ function describe({ cause, requests, knockOn, changes }: Finding, i: number): st
   return [
     '', `**${i + 1}. ${TITLES[cause.kind].replace(/^./, c => c.toUpperCase())}** (${reach}${knockOn.length ? `, and ${knockOn.length} that failed because of them` : ''})`,
     '', plain(cause.text), '',
+    ...(cause.line ? [`First different line: ${code(lineName(cause.line))}`, ''] : []),
     ...changes.slice(0, FIELDS).map(c => `- ${code(c.route)} ${code(c.field)}: ${c.kind === 'added' ? 'new' : c.kind} (${c.count}x)`), ...more(changes.length - FIELDS, 'field'),
   ]
 }
