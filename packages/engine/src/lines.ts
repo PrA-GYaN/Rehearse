@@ -157,15 +157,17 @@ export class Lines {
   find(request: number, traces: { base: TraceEvent; again: TraceEvent; candidate: TraceEvent }, same: SameValue, until: Record<Version, number>): ExactLine | null {
     const sameValue: SameValue = (a, b, field) => close(a, b, field) ?? same(a, b, field)
     const of = (t: TraceEvent, r: number | null, limit = Number.POSITIVE_INFINITY) => t.values.filter(v => v.request === r && v.step <= limit)
-    const noisy = new Set<string>()
+    /** Places in the old version, not names: an ID that is always new says nothing about the text next to it. */
+    const noisy = new Set<number>()
     for (const r of [request, null]) {
       const [x, y] = [of(traces.base, r), of(traces.again, r)]
       const waiting = Map.groupBy(y, v => v.site)
-      for (const v of x) { const other = waiting.get(v.site)?.shift(); if (!other || !equalValues(v.value, other.value, close)) noisy.add(this.#keys.base[v.site] as string) }
-      for (const [site, rest] of waiting) if (rest.length) noisy.add(this.#keys.base[site] as string)
+      for (const v of x) { const other = waiting.get(v.site)?.shift(); if (!other || !equalValues(v.value, other.value, close)) noisy.add(v.site) }
+      for (const [site, rest] of waiting) if (rest.length) noisy.add(site)
     }
+    const noisyKeys = new Set([...noisy].map(site => this.#keys.base[site]))
     const compare = (r: number | null, a?: number, b?: number) => this.#lineUp(of(traces.base, r, a), of(traces.candidate, r, b), sameValue)
-      .filter(e => !(e.base && noisy.has(this.#keys.base[e.base.site] as string)) && !(e.candidate && noisy.has(this.#keys.candidate[e.candidate.site] as string)))
+      .filter(e => (e.base ? !noisy.has(e.base.site) : !noisyKeys.has(this.#keys.candidate[(e.candidate as Value).site])))
     const entries = compare(request, until.base, until.candidate)
     const isCut = [request, null].some(r => Object.values(traces).some(t => t.cut.includes(r)))
 

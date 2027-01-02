@@ -99,6 +99,18 @@ export default () => {
     const base = `export default () => {\n  const took = process.hrtime.bigint()\n  const price = 100\n  return { took, price }\n}\n`
     expect(await find({ 'app.ts': base }, { 'app.ts': base.replace('100', '200') })).toMatchObject({ base: 3, candidate: 3, name: 'price' })
   })
+  it('still sees a changed query next to an ID that is new in every replay', async () => {
+    const base = `import { randomUUID } from 'node:crypto'
+const db = { query: (sql: string, values: string[]) => ({ rows: [sql, values.length] }) }
+export default () => {
+  const account = { id: randomUUID() }
+  const { rows } = db.query('select 1 where id = $1 and account = $2', ['7', account.id])
+  return rows
+}
+`
+    const candidate = base.replace(' and account = $2', '').replace(`['7', account.id]`, `['7']`)
+    expect(await find({ 'app.ts': base }, { 'app.ts': candidate })).toMatchObject({ base: 5, candidate: 5, name: 'db.query()' })
+  })
   it('is never after the step that already was different', async () => {
     const base = `export default (query: () => void) => {\n  const a = 1\n  query()\n  const b = 1\n  query()\n  return b\n}\n`
     expect(await find({ 'app.ts': base }, { 'app.ts': base.replace('b = 1', 'b = 2') }, 0)).toBeNull()

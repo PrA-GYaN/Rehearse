@@ -76,7 +76,7 @@ export function instrument(file: string, text: string, first = 0): { code: strin
       case 'ExpressionStatement': if (n.expression.type !== 'AssignmentExpression' && !EXPORTS.test(short(n.expression))) value(n.expression, short(n.expression.callee ?? n.expression.argument?.callee ?? n.expression), 'step'); break
       case 'CallExpression': case 'OptionalCallExpression': case 'NewExpression': {
         const name = short(n.callee)
-        if (!EXPORTS.test(name)) for (const a of n.arguments) value(a, `${name}()`)
+        if (!EXPORTS.test(name)) n.arguments.forEach((a: unknown, i: number) => { value(a, `${name}()${i ? ` argument ${i + 1}` : ''}`) })
       }
     }
     const inside = FUNCTION.test(n.type) ? n : within
